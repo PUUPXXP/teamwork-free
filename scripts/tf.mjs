@@ -175,6 +175,7 @@ async function main() {
       project_dir: opts['project-dir'] || undefined,
       allow_files: opts['allow-files'] || '',
       allowed_tools: opts['allowed-tools'] || undefined,
+      unscoped: Boolean(opts.unscoped),
       effort: opts.effort || undefined,
       read_only: Boolean(opts['read-only']),
       resume: Boolean(opts.resume),
@@ -220,10 +221,11 @@ async function main() {
     `用法:\n` +
       `  node tf.mjs status\n` +
       `  node tf.mjs init-project --name <slug> --goal "<目标>" [--acceptance "<验收标准>"]\n` +
-      `  node tf.mjs run --worker doubao|codebuddy --title "<简介>" [--task-id <id>] [--role coding|docs|explore] [--allow-files "a.js,b.md"] [--effort high] [--resume] --prompt "<指令>"\n` +
+      `  node tf.mjs run --worker doubao|codebuddy --title "<简介>" [--task-id <id>] [--role coding|docs|explore] [--allow-files "a.js,b.md"] [--unscoped] [--effort high] [--resume] --prompt "<指令>"\n` +
       `  node tf.mjs cross-review --task-id <id> [--criteria "<额外检查点>"]\n` +
       `  node tf.mjs verdict --task-id <id> --outcome passed|rework [--notes "<评语/报错摘要>"]\n` +
-      `  node tf.mjs escalate-codex --task-id <id> [--prompt "<补充要求>"]`
+      `  node tf.mjs escalate-codex --task-id <id> [--prompt "<补充要求>"]\n` +
+      `\n注意：非只读 run 必须声明 --allow-files；只有显式 --unscoped 才会放开文件锁校验。`
   );
   process.exit(1);
 }

@@ -50,8 +50,10 @@ Teamwork Free 换了一种做法：
 
 - **指挥官 Antigravity 统筹**：负责需求访谈、里程碑拆解、文件独占锁分配、真实测试执行与终审裁决（`verdict`），不越俎代庖。
 - **双免费模型硬编码零成本锁死**：豆包 `person-deepseek-v4-1-flash-261017`（DeepSeek V4.1 Flash，默认 `--effort high`）负责核心逻辑与单测；CodeBuddy `hy4flash-free`（混元 4 Flash Free，`credit: 0`）负责文档、只读探路与脚手架。模型 ID 在 `server.mjs` 中写死，无法被「默认模型」悄悄替换成付费档。
-- **文件独占锁 `--allow-files`**：派单时声明允许修改的路径（如 `src/,tests/`），服务端在任务前后对沙盒做文件快照 diff，越权修改会被标记为 `ownership_violations` 并呈现在看板上。
-- **只读交叉初审 Cross-Review**：每完成一个任务，自动交给**另一位**免费 AI 审查（豆包产物由混元审，混元产物由豆包审）。CodeBuddy 作为审查员时采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包作为审查员时采用**只读指令约束**，并通过任务前后快照 diff 审计 `accidental_edits` 校验「零意外改动」。审查结论要求以 `VERDICT: PASS / ISSUES` 开头。
+- **git worktree 真并发隔离**：每次 `run` / `cross-review` / `escalate-codex` 都基于主工作区 `HEAD` 创建独立 worktree 与一次性分支（`<project>/.worktrees/<task>-<worker>-<ts>`），CLI 子进程的 `cwd` 就是该 worktree。两个免费 CLI 可以真正同时写代码，互不串扰；任务结束无论成败都强制删除 worktree 与临时分支。
+- **全量变更审计 `--allow-files`**：任务结束后在 worktree 执行 `git status --porcelain -uall`，完整识别新增、修改、删除与重命名（重命名的旧路径与新路径都纳入审计），再对照授权路径判定 `ownership_violations`。非只读任务必须声明 `--allow-files`，否则服务端直接 `400`；只有显式 `--unscoped` 才会放开文件锁校验。
+- **加锁合规合并**：审计合规且有改动时，先在 worktree 内 `git add -A && git commit`，再获取项目维度的内存互斥锁，在主工作区执行 `git merge --no-ff`。合并冲突会自动 `merge --abort` 回滚，任务标记为 `merge_conflict`；越权任务拒绝合入并清理 worktree，主工作区始终完好。
+- **只读交叉初审 Cross-Review**：每完成一个任务，自动交给**另一位**免费 AI 审查（豆包产物由混元审，混元产物由豆包审）。CodeBuddy 作为审查员时采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包作为审查员时采用**只读指令约束**。审查同样在一次性临时 worktree 中执行，结束后用 `git status` 记录 `accidental_edits`，随后直接销毁该 worktree、绝不合入，从物理上保证审查不会改写主工作区。审查结论要求以 `VERDICT: PASS / ISSUES` 开头。
 - **原会话低成本返工 `--resume`**：返工复用同一 `task-id` 与原 `session_id`，用 `--resume` 在原会话里精准修复，或切换另一位免费模型异构重试，避免从头烧上下文。
 - **两振未过自动升级 Codex CLI 兜底**：`strikes >= 2` 时标记 `needs_codex_rescue`，调用 `escalate-codex` 让 Codex CLI（`codex exec`）接管硬骨头；未满两振会被拒绝（除非显式 `force`）。
 - **本地实时作战台**：`http://127.0.0.1:8799` 提供左右双 CLI 实时流式终端窗口与纯 SVG 可视化看板；`tf.mjs` 在检测到服务未启动时会自动后台拉起服务。
@@ -152,8 +154,8 @@ node "$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs" status
 | 子命令 | 作用 | 常用参数 |
 | :--- | :--- | :--- |
 | `status` | 查看看板地址、当前项目、CLI 安装情况与最近任务（别名 `up`） | 无 |
-| `init-project` | 初始化独立沙盒项目与 `.teamwork/BRIEF.md`、`PROGRESS.md` | `--name <slug>` `--goal "<目标>"` `--acceptance "<验收标准>"` `[--integrity <mode>]`（默认 `development`） `[--dir <目录>]` |
-| `run` | 派单给豆包或 CodeBuddy，声明独占文件锁并执行 | `--worker doubao\|codebuddy` `--role coding\|docs\|explore` `--allow-files "a/,b.md"` `[--brief "<简介>"]` `[--effort high\|medium]` `[--task-id <id>]` `[--resume]` `[--read-only]` `[--allowed-tools "Read,Glob,Grep"]` `[--project-dir <目录>]` `--prompt "<指令>"`；豆包 `coding` 角色默认 `--effort high`，其余默认 `medium` |
+| `init-project` | 初始化独立沙盒项目、`.teamwork/` 与一次 `tf: baseline` 基线提交（无变更时 `--allow-empty`，无全局 git 身份时用 `-c user.name/user.email` 兜底） | `--name <slug>` `--goal "<目标>"` `--acceptance "<验收标准>"` `[--integrity <mode>]`（默认 `development`） `[--dir <目录>]` |
+| `run` | 在独立 worktree 中派单给豆包或 CodeBuddy，任务结束后全量审计并合规合并 | `--worker doubao\|codebuddy` `--role coding\|docs\|explore` `--allow-files "a/,b.md"`（非只读任务必填） `[--unscoped]` `[--brief "<简介>"]` `[--effort high\|medium]` `[--task-id <id>]` `[--resume]` `[--read-only]` `[--allowed-tools "Read,Glob,Grep"]` `[--project-dir <目录>]` `--prompt "<指令>"`；豆包 `coding` 角色默认 `--effort high`，其余默认 `medium` |
 | `cross-review` | 让另一位免费 AI 以物理只读模式交叉初审 | `--task-id <id>` `[--criteria "<额外检查点>"]` |
 | `verdict` | 指挥官终审：通过或打回返工（打回自动累加 strikes） | `--task-id <id>` `--outcome passed\|rework` `[--notes "<评语/报错摘要>"]` |
 | `escalate-codex` | 两振未过时升级 Codex CLI 攻坚兜底 | `--task-id <id>` `[--prompt "<补充要求>"]` `[--force]` |
@@ -206,12 +208,14 @@ teamwork-free/
 ├── install.sh               # 一键安装脚本：将技能安装到 Antigravity 技能目录
 ├── scripts/
 │   ├── core/
-│   │   └── security.mjs     # 安全内核：写令牌、严格 CORS、Host 白名单、项目目录边界校验
-│   ├── server.mjs           # 本地编排服务：HTTP API、SSE 推送、CLI 执行、快照审计、看板托管
+│   │   ├── security.mjs     # 安全内核：写令牌、严格 CORS、Host 白名单、项目目录边界校验
+│   │   └── workspace.mjs    # worktree 隔离、全量 status 审计、互斥 merge、worktree/分支清理
+│   ├── server.mjs           # 本地编排服务：HTTP API、SSE 推送、CLI 执行、worktree 审计、看板托管
 │   └── tf.mjs               # 轻量 CLI 包装器：确保服务在线、自动附带写令牌并转发子命令
 ├── tests/
 │   ├── smoke.test.mjs       # 冒烟测试：核心命令与服务的快速验证
-│   └── security.test.mjs    # 安全回归：鉴权 / CORS / 路径边界 / XSS
+│   ├── security.test.mjs    # 安全回归：鉴权 / CORS / 路径边界 / XSS
+│   └── worktree-ownership.test.mjs # worktree 回归：越权删除 / 真并发 / 只读防污染 / 强制文件锁 / 冲突回滚
 ├── web/
 │   ├── index.html           # 看板结构：双 CLI 终端、图表区、Codex 抽屉
 │   ├── styles.css           # 主题与配色（豆包青 / 混元绿 / Codex 琥珀）
@@ -222,12 +226,14 @@ teamwork-free/
     └── secret              # 写接口令牌，首次启动生成，权限 0600
 ```
 
-> 项目沙盒统一位于 `$HOME/teamwork_projects/<project-slug>`，每个项目内含独立的 `.teamwork/BRIEF.md` 与 `.teamwork/PROGRESS.md`。
+> 项目沙盒统一位于 `$HOME/teamwork_projects/<project-slug>`，每个项目内含独立的 `.teamwork/BRIEF.md` 与 `.teamwork/PROGRESS.md`；运行时还会生成已被 `.gitignore` 忽略的 `.worktrees/`（任务结束即清空）。
 
 **安全设计**
 
-- **文件独占锁**：每个任务在 `--allow-files` 声明的路径之外无权落盘；服务端在任务前后做工作区快照 diff，越权改动记为 `ownership_violations`，只读模式下任何改动都会被视为违规。
-- **只读交叉初审**：CodeBuddy 采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包采用**只读指令约束**，并通过任务前后快照 diff 审计 `accidental_edits` 是否为空，确保审查过程零落盘。
+- **worktree 物理隔离（真并发）**：每个任务都在 `<project>/.worktrees/<task>-<worker>-<ts>` 的独立工作树中执行，基于主工作区 `HEAD` 拉出一次性分支 `tf/<task>-<worker>-<ts>`。`.worktrees/` 会自动写入项目 `.gitignore`，因此主工作区保持干净。合并只在项目级互斥锁内发生，CLI 本身从不串行化。
+- **全量变更审计 + 合规合并**：任务结束后在 worktree 运行 `git status --porcelain -uall`，新增、修改、删除、重命名（新旧路径）全部识别；对照 `--allow-files` 判定 `ownership_violations`。合规且有改动时在 worktree 内 `git add -A && git commit`，再由主工作区 `git merge --no-ff` 合入；冲突自动 `merge --abort` 并标记 `merge_conflict`；越权任务拒绝合入、直接清理 worktree 与分支，主工作区零污染。
+- **文件锁强制声明**：非只读任务未传或传空 `--allow-files` 时服务端返回 `400`；只有显式 `--unscoped`（`unscoped: true`）才允许放开文件锁校验，Codex 救援同样复用这套边界规则，不再硬编码空违规。
+- **只读交叉初审**：CodeBuddy 采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包采用**只读指令约束**。两者都在一次性临时 worktree 中审查，结束后用 `git status` 记录 `accidental_edits` 并立即销毁该 worktree、绝不合入，物理上保证主工作区不被改写。
 - **零成本硬锁**：模型 ID 写死在 `LOCKED_MODELS` 中，核心工作只用 `credit: 0` 的免费模型；付费的 Codex 仅在两振未过时经显式升级触发。
 - **本地回环绑定**：服务仅监听 `127.0.0.1:8799`，并为本地地址设置 `NO_PROXY`；静态文件服务做路径穿越校验（`safePath` 必须位于 `web/` 目录内），并校验 `Host` 头为回环地址，阻断 DNS rebinding。
 - **读写分离 Token 鉴权**：首次启动在 `data/secret` 生成 24 字节随机 hex 写令牌（强制 `0600`）。`GET /api/health|state|events` 为只读接口，无需令牌，但浏览器请求仅限同源；**所有** `POST /api/*` 必须携带 `x-tf-token`，缺失或错误一律 `403`。`tf.mjs` 会自动读取并附带该令牌；手工调用时用 `TOKEN=$(cat data/secret)` 传入请求头即可。

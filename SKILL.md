@@ -44,7 +44,7 @@ node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs init-project \
 ### Phase 2：文件独占派单 → 免费交叉初审 → 指挥官终审
 
 #### Step A：并行或分步派发任务（严格声明 `--allow-files` 文件独占锁）
-当编码任务与文档/脚手架任务涉及不同文件时，可在两个并发命令中同时调用 `doubao` 与 `codebuddy`，使网页看板左右两个 CLI 窗口同步实时滚动：
+当编码任务与文档/脚手架任务涉及不同文件时，可在两个并发命令中同时调用 `doubao` 与 `codebuddy`，使网页看板左右两个 CLI 窗口同步实时滚动。每次派单都会基于主工作区 `HEAD` 创建独立 `git worktree`，任务结束后按 `--allow-files` 全量审计（含删除与重命名）并合规合并；非只读任务必须提供 `--allow-files`，仅显式 `--unscoped` 才放开校验。
 
 ```bash
 # 1) 派发核心编码/单测给豆包 (DeepSeek V4.1 Flash)

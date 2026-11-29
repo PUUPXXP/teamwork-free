@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   TOKEN_HEADER,
@@ -17,6 +17,15 @@ import {
   evaluateWriteAccess,
   resolveAllowedRoots
 } from './core/security.mjs';
+import {
+  commitWorktreeChanges,
+  createProjectMutex,
+  createTaskWorktree,
+  disposeWorktree,
+  ensureRepoBaseline,
+  inspectWorktreeChanges,
+  mergeBranch
+} from './core/workspace.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
@@ -41,6 +50,11 @@ const EXTRA_BIN_DIRS = [
   path.join(os.homedir(), '.npm-global', 'bin'),
   path.join(os.homedir(), '.local', 'bin')
 ];
+// Test/advanced hook: lets an operator (or the regression suite) put mock CLIs
+// ahead of the system ones without touching the real doubao/codebuddy/codex.
+const CLI_BIN_OVERRIDE = process.env.TEAMWORK_CLI_BIN_DIR
+  ? path.resolve(process.env.TEAMWORK_CLI_BIN_DIR)
+  : '';
 
 // Hard-locked free models to guarantee zero credit / zero cash cost
 const LOCKED_MODELS = {
@@ -76,7 +90,7 @@ const hostPolicy = createHostPolicy({ port: PORT, host: HOST });
 const allowedRoots = resolveAllowedRoots(ALLOWED_ROOTS_RAW, { homeDir: os.homedir() });
 
 function resolveBin(name) {
-  const dirs = [...EXTRA_BIN_DIRS, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
+  const dirs = [CLI_BIN_OVERRIDE, ...EXTRA_BIN_DIRS, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
   const candidates = name === 'codebuddy' ? ['codebuddy', 'cbc'] : [name];
   for (const c of candidates) {
     for (const d of dirs) {
@@ -153,6 +167,10 @@ function loadInitialState() {
 }
 
 const state = loadInitialState();
+
+// Merges into one main workspace are serialized; CLI workers keep running in
+// parallel inside their own worktrees.
+const projectMutex = createProjectMutex();
 
 // Live in-memory runtime state for real-time CLI panes
 const liveRuntime = {
@@ -239,58 +257,20 @@ function buildPublicSnapshot() {
   };
 }
 
-function scanWorkspaceSnapshot(rootDir) {
-  const map = new Map();
-  if (!rootDir || !fs.existsSync(rootDir)) return map;
-  const walk = (dir) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === '.teamwork' || ent.name === '.DS_Store') {
-        continue;
-      }
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        walk(full);
-      } else if (ent.isFile()) {
-        try {
-          const st = fs.statSync(full);
-          const rel = path.relative(rootDir, full).replace(/\\/g, '/');
-          map.set(rel, `${st.size}:${Math.floor(st.mtimeMs)}`);
-        } catch {
-          // ignore transient
-        }
-      }
-    }
-  };
-  walk(rootDir);
-  return map;
-}
-
-function diffWorkspaceSnapshot(beforeMap, afterMap) {
-  const touched = [];
-  for (const [rel, sig] of afterMap.entries()) {
-    if (!beforeMap.has(rel) || beforeMap.get(rel) !== sig) {
-      touched.push(rel);
-    }
-  }
-  return touched;
-}
-
-function checkOwnershipViolations(touchedFiles, allowFiles = [], readOnly = false) {
-  if (readOnly) {
-    return touchedFiles.slice();
-  }
-  if (!Array.isArray(allowFiles) || allowFiles.length === 0) {
-    return [];
-  }
-  const normalizedAllow = allowFiles.map((f) => f.trim().replace(/^\.\//, '').replace(/\\/g, '/')).filter(Boolean);
-  if (normalizedAllow.length === 0 || normalizedAllow.includes('*')) return [];
-  return touchedFiles.filter((file) => {
+function checkOwnershipViolations(touchedFiles, allowFiles = [], { readOnly = false, unscoped = false } = {}) {
+  const files = Array.from(new Set(touchedFiles || []));
+  // Explicit `--unscoped` is the only way to turn the file lock off.
+  if (unscoped) return [];
+  // Read-only workers are not allowed to change anything at all.
+  if (readOnly) return files;
+  const normalizedAllow = (Array.isArray(allowFiles) ? allowFiles : [])
+    .map((f) => String(f).trim().replace(/^\.\//, '').replace(/\\/g, '/'))
+    .filter(Boolean);
+  if (normalizedAllow.includes('*')) return [];
+  // No silent pass: a write task without declared files treats every touched
+  // path as a violation. The API rejects this case with 400 before running.
+  if (normalizedAllow.length === 0) return files;
+  return files.filter((file) => {
     return !normalizedAllow.some((rule) => {
       if (rule.endsWith('/')) return file.startsWith(rule);
       if (rule.endsWith('*')) return file.startsWith(rule.slice(0, -1));
@@ -807,14 +787,6 @@ async function handleApi(req, res, urlObj) {
     const twDir = path.join(projectDir, '.teamwork');
     fs.mkdirSync(twDir, { recursive: true });
 
-    if (!fs.existsSync(path.join(projectDir, '.git'))) {
-      try {
-        execFileSync('git', ['init', '-q'], { cwd: projectDir });
-      } catch {
-        // ignore if git unavailable
-      }
-    }
-
     const goal = String(body.goal || '').trim();
     const acceptance = String(body.acceptance || '').trim();
     const integrity = String(body.integrity || 'development').trim();
@@ -825,19 +797,34 @@ async function handleApi(req, res, urlObj) {
       fs.writeFileSync(path.join(twDir, 'PROGRESS.md'), `# Milestone Progress: ${rawName}\n\n`, 'utf8');
     }
 
+    // Always leave a valid HEAD: worktrees are cut from it. `ensureRepoBaseline`
+    // also appends `.worktrees/` to .gitignore and falls back to a bot identity
+    // (`-c user.name/user.email`) when the machine has no git config.
+    let baseline;
+    try {
+      baseline = ensureRepoBaseline(projectDir, { message: 'tf: baseline' });
+    } catch (err) {
+      return sendJson(res, 500, { error: `初始化 git 基线失败：${err.message}` });
+    }
+
     const projRecord = {
       name: rawName,
       slug,
       dir: projectDir,
       goal,
       integrity,
+      baselineCommit: baseline.commit,
       createdAt: new Date().toISOString()
     };
     state.activeProject = projRecord;
     state.projects = [projRecord, ...state.projects.filter((p) => p.dir !== projectDir)].slice(0, 15);
     saveState();
     broadcast('state_changed', buildPublicSnapshot());
-    return sendJson(res, 200, { ok: true, project: projRecord });
+    return sendJson(res, 200, {
+      ok: true,
+      project: projRecord,
+      baseline: { commit: baseline.commit, created: baseline.created }
+    });
   }
 
   if (req.method === 'POST' && pathname === '/api/tasks/run') {
@@ -863,8 +850,25 @@ async function handleApi(req, res, urlObj) {
           .map((s) => s.trim())
           .filter(Boolean);
     const readOnly = Boolean(body.read_only || role === 'explore');
+    const unscoped = Boolean(body.unscoped);
     const effort = String(body.effort || (role === 'coding' ? 'high' : 'medium'));
     const resume = Boolean(body.resume);
+
+    // Hard rule: a write task must declare its file lock. Only an explicit
+    // `unscoped: true` (CLI `--unscoped`) may turn the ownership audit off.
+    if (!readOnly && !unscoped && allowFiles.length === 0) {
+      return sendJson(res, 400, {
+        error: '非只读任务必须通过 allow_files (--allow-files) 声明授权路径；如确需放开文件锁校验，请显式传 unscoped: true (--unscoped)。'
+      });
+    }
+
+    // Isolate the worker in a throwaway worktree cut from the main HEAD.
+    let workspace;
+    try {
+      workspace = createTaskWorktree({ projectDir, taskId, worker });
+    } catch (err) {
+      return sendJson(res, 400, { error: `无法创建隔离工作树：${err.message}` });
+    }
 
     let task = state.tasks.find((t) => t.id === taskId);
     const isNewTask = !task;
@@ -878,6 +882,7 @@ async function handleApi(req, res, urlObj) {
         projectName: state.activeProject?.name || path.basename(projectDir),
         primaryWorker: worker,
         allowFiles,
+        unscoped,
         status: 'running',
         strikes: 0,
         needsCodexRescue: false,
@@ -893,16 +898,17 @@ async function handleApi(req, res, urlObj) {
       task.status = 'running';
       task.updatedAt = new Date().toISOString();
       if (allowFiles.length > 0) task.allowFiles = allowFiles;
+      if (unscoped) task.unscoped = true;
     }
     saveState();
 
     const ownershipInstruction = readOnly
       ? `\n\n【Teamwork 权限红线】当前为只读探路模式，严禁创建、修改或删除任何文件！`
-      : allowFiles.length > 0
-      ? `\n\n【Teamwork 文件独占锁】你仅被授权创建或修改以下路径：${allowFiles.join(', ')}。严禁触碰任何其他文件，也不要运行破坏性命令！`
-      : `\n\n【Teamwork 工作区规范】请在当前项目目录 (${projectDir}) 内完成工作，保持代码与文档整洁。`;
+      : task.allowFiles.length > 0
+      ? `\n\n【Teamwork 文件独占锁】你仅被授权创建、修改或删除以下路径：${task.allowFiles.join(', ')}。严禁触碰任何其他文件，也不要运行破坏性命令！`
+      : `\n\n【Teamwork 无锁模式】本任务已显式声明 unscoped，仍请只改与任务相关的文件，保持工作区整洁。`;
 
-    const fullPrompt = `${body.prompt}${ownershipInstruction}`;
+    const fullPrompt = `${String(body.prompt || '')}${ownershipInstruction}`;
     const attemptNo = task.attempts.length + 1;
 
     setWorkerBusy(worker, 'running', {
@@ -915,13 +921,14 @@ async function handleApi(req, res, urlObj) {
       effort
     });
 
-    const beforeSnap = scanWorkspaceSnapshot(projectDir);
+    let responseStatus = 200;
+    let responsePayload = null;
     try {
       const prevSessionId = task.sessions?.[worker] || '';
       const execRes =
         worker === 'doubao'
           ? await executeDoubaoCli({
-              projectDir,
+              projectDir: workspace.path,
               prompt: fullPrompt,
               effort,
               sessionId: prevSessionId,
@@ -929,7 +936,7 @@ async function handleApi(req, res, urlObj) {
               readOnly
             })
           : await executeCodebuddyCli({
-              projectDir,
+              projectDir: workspace.path,
               prompt: fullPrompt,
               sessionId: prevSessionId,
               resume: resume && Boolean(prevSessionId),
@@ -937,9 +944,31 @@ async function handleApi(req, res, urlObj) {
               allowedTools: body.allowed_tools || 'Read,Write,Edit,Glob,Grep'
             });
 
-      const afterSnap = scanWorkspaceSnapshot(projectDir);
-      const touchedFiles = diffWorkspaceSnapshot(beforeSnap, afterSnap);
-      const violations = checkOwnershipViolations(touchedFiles, task.allowFiles, readOnly);
+      // Full audit: added / modified / deleted / renamed paths (both halves of a rename).
+      const audit = inspectWorktreeChanges(workspace.path);
+      const touchedFiles = audit.paths;
+      const violations = checkOwnershipViolations(touchedFiles, task.allowFiles, { readOnly, unscoped });
+
+      let mergeInfo = { attempted: false, merged: false, conflict: false, commit: null, error: '' };
+      if (!readOnly && violations.length === 0 && touchedFiles.length > 0) {
+        const commitResult = commitWorktreeChanges(
+          workspace.path,
+          `tf: ${task.id} attempt ${attemptNo} (${worker})`
+        );
+        mergeInfo.attempted = true;
+        mergeInfo.commit = commitResult.commit;
+        // Serialize only the merge, never the worker itself.
+        const mergeResult = await projectMutex.withLock(workspace.repoDir, () =>
+          mergeBranch({
+            projectDir: workspace.repoDir,
+            branch: workspace.branch,
+            message: `tf: merge ${workspace.branch}`
+          })
+        );
+        mergeInfo.merged = mergeResult.merged;
+        mergeInfo.conflict = mergeResult.conflict;
+        mergeInfo.error = mergeResult.error || '';
+      }
 
       if (execRes.sessionId) {
         task.sessions[worker] = execRes.sessionId;
@@ -961,16 +990,19 @@ async function handleApi(req, res, urlObj) {
         tps: execRes.tps,
         touchedFiles,
         ownershipViolations: violations,
+        mergeStatus: mergeInfo.conflict ? 'merge_conflict' : mergeInfo.merged ? 'merged' : 'not_merged',
+        mergeCommit: mergeInfo.commit,
         summary: execRes.content.slice(0, 1200),
         ts: new Date().toISOString()
       };
       task.attempts.push(attemptRecord);
-      task.status = violations.length > 0 ? 'ownership_warning' : 'awaiting_review';
+      task.status =
+        violations.length > 0 ? 'ownership_warning' : mergeInfo.conflict ? 'merge_conflict' : 'awaiting_review';
       task.updatedAt = new Date().toISOString();
       saveState();
       setWorkerIdle(worker);
 
-      return sendJson(res, 200, {
+      responsePayload = {
         ok: true,
         task_id: task.id,
         is_new_task: isNewTask,
@@ -984,15 +1016,28 @@ async function handleApi(req, res, urlObj) {
         tps: execRes.tps,
         touched_files: touchedFiles,
         ownership_violations: violations,
+        task_status: task.status,
+        worktree_branch: workspace.branch,
+        merged: mergeInfo.merged,
+        merge_conflict: mergeInfo.conflict,
+        merge_error: mergeInfo.error,
         output: execRes.content
-      });
+      };
     } catch (err) {
       task.status = 'error';
       task.updatedAt = new Date().toISOString();
       saveState();
       setWorkerIdle(worker);
-      return sendJson(res, 502, { error: err.message, task_id: task.id });
+      responseStatus = 502;
+      responsePayload = { error: err.message, task_id: task.id };
+    } finally {
+      // Violations and read-only reviews are discarded here: the main workspace
+      // never sees them. Merged branches are already in main, so both are safe.
+      disposeWorktree({ projectDir: workspace.repoDir, worktreePath: workspace.path, branch: workspace.branch });
     }
+    // Only answer after the worktree + branch are fully gone, otherwise a fast
+    // client can observe the still-registered throwaway branch.
+    return sendJson(res, responseStatus, responsePayload);
   }
 
   if (req.method === 'POST' && pathname === '/api/tasks/cross-review') {
@@ -1027,6 +1072,20 @@ async function handleApi(req, res, urlObj) {
       .filter(Boolean)
       .join('\n');
 
+    // Reviews run in a one-shot throwaway worktree: any edit the "read-only"
+    // reviewer makes is recorded as `accidental_edits` and then destroyed, so
+    // the main workspace is physically protected.
+    let workspace;
+    try {
+      workspace = createTaskWorktree({
+        projectDir: task.projectDir,
+        taskId: `${task.id}-xrev`,
+        worker: reviewer
+      });
+    } catch (err) {
+      return sendJson(res, 400, { error: `无法创建只读审查工作树：${err.message}` });
+    }
+
     task.status = 'cross_reviewing';
     saveState();
 
@@ -1039,24 +1098,25 @@ async function handleApi(req, res, urlObj) {
       attemptNo: task.attempts.length
     });
 
-    const beforeSnap = scanWorkspaceSnapshot(task.projectDir);
+    let responseStatus = 200;
+    let responsePayload = null;
     try {
       const execRes =
         reviewer === 'codebuddy'
           ? await executeCodebuddyCli({
-              projectDir: task.projectDir,
+              projectDir: workspace.path,
               prompt: reviewPrompt,
               readOnly: true
             })
           : await executeDoubaoCli({
-              projectDir: task.projectDir,
+              projectDir: workspace.path,
               prompt: reviewPrompt,
               effort: 'medium',
               readOnly: true
             });
 
-      const afterSnap = scanWorkspaceSnapshot(task.projectDir);
-      const accidentalEdits = diffWorkspaceSnapshot(beforeSnap, afterSnap);
+      const audit = inspectWorktreeChanges(workspace.path);
+      const accidentalEdits = audit.paths;
 
       recordWorkerRunMetrics(reviewer, {
         promptTokens: execRes.promptTokens,
@@ -1082,7 +1142,7 @@ async function handleApi(req, res, urlObj) {
       saveState();
       setWorkerIdle(reviewer);
 
-      return sendJson(res, 200, {
+      responsePayload = {
         ok: true,
         task_id: task.id,
         reviewer,
@@ -1092,13 +1152,22 @@ async function handleApi(req, res, urlObj) {
         tps: execRes.tps,
         accidental_edits: accidentalEdits,
         report: execRes.content
-      });
+      };
     } catch (err) {
       task.status = 'awaiting_review';
       saveState();
       setWorkerIdle(reviewer);
-      return sendJson(res, 502, { error: err.message, task_id: task.id });
+      responseStatus = 502;
+      responsePayload = { error: err.message, task_id: task.id };
+    } finally {
+      // Never merged: the review worktree is always thrown away.
+      disposeWorktree({
+        projectDir: workspace.repoDir,
+        worktreePath: workspace.path,
+        branch: workspace.branch
+      });
     }
+    return sendJson(res, responseStatus, responsePayload);
   }
 
   if (req.method === 'POST' && pathname === '/api/tasks/verdict') {
@@ -1179,6 +1248,26 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 409, { error: 'Codex CLI 当前正在执行另一项攻坚任务' });
     }
 
+    // The rescue path is a write path too: it must declare its file lock or
+    // explicitly opt into unscoped mode.
+    const unscoped = Boolean(task.unscoped);
+    if ((!Array.isArray(task.allowFiles) || task.allowFiles.length === 0) && !unscoped) {
+      return sendJson(res, 400, {
+        error: '该任务未声明 allow_files，Codex 救援无法确定文件边界；请先用带 --allow-files 的任务重建，或显式使用 --unscoped 放开校验。'
+      });
+    }
+
+    let workspace;
+    try {
+      workspace = createTaskWorktree({
+        projectDir: task.projectDir,
+        taskId: `${task.id}-codex`,
+        worker: 'codex'
+      });
+    } catch (err) {
+      return sendJson(res, 400, { error: `无法创建 Codex 隔离工作树：${err.message}` });
+    }
+
     state.workers.codex.tasks_assigned += 1;
     task.status = 'codex_rescuing';
     saveState();
@@ -1205,14 +1294,38 @@ async function handleApi(req, res, urlObj) {
       attemptNo: task.attempts.length + 1
     });
 
-    const beforeSnap = scanWorkspaceSnapshot(task.projectDir);
+    let responseStatus = 200;
+    let responsePayload = null;
     try {
+      const attemptNo = task.attempts.length + 1;
       const execRes = await executeCodexRescueCli({
-        projectDir: task.projectDir,
+        projectDir: workspace.path,
         prompt: rescuePrompt
       });
-      const afterSnap = scanWorkspaceSnapshot(task.projectDir);
-      const touchedFiles = diffWorkspaceSnapshot(beforeSnap, afterSnap);
+
+      const audit = inspectWorktreeChanges(workspace.path);
+      const touchedFiles = audit.paths;
+      const violations = checkOwnershipViolations(touchedFiles, task.allowFiles, { readOnly: false, unscoped });
+
+      let mergeInfo = { attempted: false, merged: false, conflict: false, commit: null, error: '' };
+      if (violations.length === 0 && touchedFiles.length > 0) {
+        const commitResult = commitWorktreeChanges(
+          workspace.path,
+          `tf: ${task.id} attempt ${attemptNo} (codex)`
+        );
+        mergeInfo.attempted = true;
+        mergeInfo.commit = commitResult.commit;
+        const mergeResult = await projectMutex.withLock(workspace.repoDir, () =>
+          mergeBranch({
+            projectDir: workspace.repoDir,
+            branch: workspace.branch,
+            message: `tf: merge ${workspace.branch}`
+          })
+        );
+        mergeInfo.merged = mergeResult.merged;
+        mergeInfo.conflict = mergeResult.conflict;
+        mergeInfo.error = mergeResult.error || '';
+      }
 
       recordWorkerRunMetrics('codex', {
         promptTokens: execRes.promptTokens,
@@ -1222,7 +1335,7 @@ async function handleApi(req, res, urlObj) {
       });
 
       task.attempts.push({
-        attemptNo: task.attempts.length + 1,
+        attemptNo,
         worker: 'codex',
         model: 'codex-cli',
         durationMs: execRes.durationMs,
@@ -1230,16 +1343,19 @@ async function handleApi(req, res, urlObj) {
         completionTokens: execRes.completionTokens,
         tps: execRes.tps,
         touchedFiles,
-        ownershipViolations: [],
+        ownershipViolations: violations,
+        mergeStatus: mergeInfo.conflict ? 'merge_conflict' : mergeInfo.merged ? 'merged' : 'not_merged',
+        mergeCommit: mergeInfo.commit,
         summary: execRes.content.slice(0, 1200),
         ts: new Date().toISOString()
       });
-      task.status = 'awaiting_review';
+      task.status =
+        violations.length > 0 ? 'ownership_warning' : mergeInfo.conflict ? 'merge_conflict' : 'awaiting_review';
       task.updatedAt = new Date().toISOString();
       saveState();
       setWorkerIdle('codex');
 
-      return sendJson(res, 200, {
+      responsePayload = {
         ok: true,
         task_id: task.id,
         worker: 'codex',
@@ -1248,14 +1364,24 @@ async function handleApi(req, res, urlObj) {
         completion_tokens: execRes.completionTokens,
         tps: execRes.tps,
         touched_files: touchedFiles,
+        ownership_violations: violations,
+        task_status: task.status,
+        worktree_branch: workspace.branch,
+        merged: mergeInfo.merged,
+        merge_conflict: mergeInfo.conflict,
+        merge_error: mergeInfo.error,
         output: execRes.content
-      });
+      };
     } catch (err) {
       task.status = 'needs_codex_rescue';
       saveState();
       setWorkerIdle('codex');
-      return sendJson(res, 502, { error: err.message, task_id: task.id });
+      responseStatus = 502;
+      responsePayload = { error: err.message, task_id: task.id };
+    } finally {
+      disposeWorktree({ projectDir: workspace.repoDir, worktreePath: workspace.path, branch: workspace.branch });
     }
+    return sendJson(res, responseStatus, responsePayload);
   }
 
   return sendJson(res, 404, { error: `Unknown API endpoint: ${pathname}` });

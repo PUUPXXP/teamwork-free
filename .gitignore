@@ -1,6 +1,7 @@
 node_modules/
 data/
 .teamwork/
+.worktrees/
 .DS_Store
 *.log
 *.tmp

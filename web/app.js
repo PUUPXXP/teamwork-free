@@ -60,6 +60,7 @@ import { buildEmptyFeed, buildFileChips, buildTaskFeedRow } from './render.mjs';
       needs_codex_rescue: { cls: 'st-warn', text: '两振·待Codex' },
       codex_rescuing: { cls: 'st-warn', text: 'Codex救援中' },
       ownership_warning: { cls: 'st-warn', text: '文件越界告警' },
+      merge_conflict: { cls: 'st-warn', text: '合并冲突' },
       error: { cls: 'st-warn', text: '执行异常' }
     };
     return map[t.status] || { cls: 'st-running', text: t.status };
