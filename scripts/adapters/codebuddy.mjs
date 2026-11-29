@@ -3,7 +3,14 @@
  * The `-p` argument layout is intentionally preserved for later real-machine
  * verification (stage 3 must not reorder it).
  */
-import { computeTps, estimateTokens, resolveCliBin, runCliProcess, summarizeToolInput } from '../core/process.mjs';
+import {
+  computeTps,
+  estimateTokens,
+  formatCommandForDisplay,
+  resolveCliBin,
+  runCliProcess,
+  summarizeToolInput
+} from '../core/process.mjs';
 
 export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens = () => {} }) {
   const modelId = model.id;
@@ -31,8 +38,7 @@ export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens 
     }
     args.push('--', prompt);
 
-    const toolBadge = readOnly ? '--tools "Read,Glob,Grep" (只读沙箱)' : `--tools "${allowedTools}"`;
-    const displayCmd = `$ codebuddy -p --model ${modelId} ${toolBadge} "<任务指令>"`;
+    const displayCmd = formatCommandForDisplay('codebuddy', args, prompt);
     onTerm('cmd', `\n${displayCmd}\n`);
 
     let capturedSessionId = sessionId || '';

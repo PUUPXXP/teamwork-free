@@ -258,14 +258,51 @@ function setWorkerIdle(worker) {
   broadcast('state_changed', buildPublicSnapshot());
 }
 
+const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('data', (c) => {
-      raw += c.toString('utf8');
-      if (raw.length > 4 * 1024 * 1024) reject(new Error('Payload too large'));
+    let receivedBytes = 0;
+    let settled = false;
+
+    const fail = (err, { destroy = false } = {}) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+      if (destroy) {
+        // Stop consuming the oversized body immediately instead of buffering
+        // up to Content-Length while the client keeps streaming.
+        try {
+          req.destroy();
+        } catch {
+          // socket already closed
+        }
+      }
+    };
+
+    const declaredLength = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BODY_BYTES) {
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      fail(err, { destroy: true });
+      return;
+    }
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_JSON_BODY_BYTES) {
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        fail(err, { destroy: true });
+        return;
+      }
+      raw += chunk.toString('utf8');
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       if (!raw.trim()) return resolve({});
       try {
         resolve(JSON.parse(raw));
@@ -273,7 +310,7 @@ function readJsonBody(req) {
         reject(new Error(`Invalid JSON: ${err.message}`));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -393,6 +430,11 @@ async function handleApi(req, res, urlObj) {
 
   if (req.method === 'POST' && pathname === '/api/tasks/run') {
     const body = await readJsonBody(req);
+    const rawPrompt = body.prompt;
+    if (typeof rawPrompt !== 'string' || rawPrompt.trim().length === 0) {
+      return sendJson(res, 400, { error: 'prompt 必须是非空字符串（trim 后长度必须大于 0）' });
+    }
+    const prompt = rawPrompt.trim();
     const worker = body.worker === 'codebuddy' ? 'codebuddy' : 'doubao';
     if (liveRuntime[worker].status !== 'idle') {
       return sendJson(res, 409, { error: `${worker} 当前正在执行另一个任务，请等待其完成或派发给另一位免费 AI` });
@@ -475,7 +517,7 @@ async function handleApi(req, res, urlObj) {
       ? `\n\n【Teamwork 文件独占锁】你仅被授权创建、修改或删除以下路径：${task.allowFiles.join(', ')}。严禁触碰任何其他文件，也不要运行破坏性命令！`
       : `\n\n【Teamwork 无锁模式】本任务已显式声明 unscoped，仍请只改与任务相关的文件，保持工作区整洁。`;
 
-    const fullPrompt = `${String(body.prompt || '')}${ownershipInstruction}`;
+    const fullPrompt = `${prompt}${ownershipInstruction}`;
     const attemptNo = task.attempts.length + 1;
 
     setWorkerBusy(worker, 'running', {
@@ -1028,7 +1070,8 @@ const server = http.createServer(async (req, res) => {
     });
     fs.createReadStream(safePath).pipe(res);
   } catch (err) {
-    sendJson(res, 500, { error: err.message });
+    if (res.destroyed || res.writableEnded) return;
+    sendJson(res, Number(err?.statusCode) || 500, { error: err.message });
   }
 });
 

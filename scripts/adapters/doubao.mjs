@@ -3,7 +3,14 @@
  * The permission flag is intentionally kept as `always_allow` for later
  * real-machine verification (stage 3 must not change its order).
  */
-import { computeTps, estimateTokens, resolveCliBin, runCliProcess, summarizeToolInput } from '../core/process.mjs';
+import {
+  computeTps,
+  estimateTokens,
+  formatCommandForDisplay,
+  resolveCliBin,
+  runCliProcess,
+  summarizeToolInput
+} from '../core/process.mjs';
 
 export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = () => {} }) {
   const modelId = model.id;
@@ -38,10 +45,10 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
       prompt
     );
 
-    const displayCmd = `$ doubao -C ${projectDir} ${resume && sessionId ? `--resume ${sessionId.slice(0, 10)}… ` : ''}--model ${modelId} --effort ${effort} -p "<任务指令>"`;
+    const displayCmd = formatCommandForDisplay('doubao', args, prompt);
     onTerm('cmd', `\n${displayCmd}\n`);
     if (readOnly) {
-      onTerm('sys', `[沙箱策略] 只读交叉审查模式 · 禁止修改任何文件\n`);
+      onTerm('sys', `[只读策略] 只读交叉审查模式 · 禁止修改任何文件\n`);
     }
 
     let capturedSessionId = sessionId || '';

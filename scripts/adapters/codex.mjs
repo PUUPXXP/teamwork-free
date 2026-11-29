@@ -1,7 +1,7 @@
 /**
  * Codex CLI rescue adapter: `codex exec` argv + JSON event interpretation.
  */
-import { computeTps, estimateTokens, resolveCliBin, runCliProcess } from '../core/process.mjs';
+import { computeTps, estimateTokens, formatCommandForDisplay, resolveCliBin, runCliProcess } from '../core/process.mjs';
 
 export function createCodexAdapter({ model, onTerm = () => {}, onLiveTokens = () => {} }) {
   return async function runCodex({ projectDir, prompt, timeoutMs = 300000 }) {
@@ -9,7 +9,7 @@ export function createCodexAdapter({ model, onTerm = () => {}, onLiveTokens = ()
     if (!bin) throw new Error('未找到 codex CLI，无法执行两振救援');
 
     const args = ['exec', '-C', projectDir, '-s', 'workspace-write', '--skip-git-repo-check', '--json', '--', prompt];
-    onTerm('cmd', `\n$ codex exec -C ${projectDir} -s workspace-write --json "<两振升级攻坚指令>"\n`);
+    onTerm('cmd', `\n${formatCommandForDisplay('codex', args, prompt)}\n`);
 
     let outputText = '';
     let thinkingText = '';

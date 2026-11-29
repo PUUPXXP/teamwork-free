@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const WORKER_KEYS = ['doubao', 'codebuddy', 'codex'];
+const TERMINAL_TASK_STATUSES = new Set(['passed', 'escalated_passed', 'error']);
+const PERSISTED_TERMINAL_TASK_LIMIT = 50;
 
 export function createEmptyWorkerStats(workerKey, model = {}) {
   return {
@@ -64,11 +66,31 @@ export function loadState({ stateFile, models }) {
   };
 }
 
+/**
+ * `state.json` must not grow forever. Only terminal tasks are capped; every
+ * active/pending task is kept regardless of count. The in-memory `state.tasks`
+ * is left untouched so the dashboard can still show the full session.
+ */
+export function pruneTasksForPersistence(tasks, limit = PERSISTED_TERMINAL_TASK_LIMIT) {
+  if (!Array.isArray(tasks)) return [];
+  const terminal = tasks.filter((task) => TERMINAL_TASK_STATUSES.has(task?.status));
+  if (terminal.length <= limit) return tasks;
+  const taskTime = (task) => {
+    const stamp = Date.parse(task?.updatedAt || task?.createdAt || '');
+    return Number.isFinite(stamp) ? stamp : 0;
+  };
+  const keep = new Set(
+    [...terminal].sort((a, b) => taskTime(b) - taskTime(a)).slice(0, limit)
+  );
+  return tasks.filter((task) => !TERMINAL_TASK_STATUSES.has(task?.status) || keep.has(task));
+}
+
 export function saveStateAtomic(stateFile, state) {
   state.updatedAt = new Date().toISOString();
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  const persisted = { ...state, tasks: pruneTasksForPersistence(state.tasks) };
   const tmp = `${stateFile}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(persisted, null, 2), 'utf8');
   fs.renameSync(tmp, stateFile);
 }
 

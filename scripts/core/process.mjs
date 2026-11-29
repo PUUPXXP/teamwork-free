@@ -71,7 +71,27 @@ export function computeTps(completionTokens, durationMs) {
 }
 
 /**
+ * Render the exact argv a worker runs, with the trailing prompt redacted.
+ * Using the real args (instead of a hand-written string) keeps the dashboard
+ * command line in sync with what actually executed: no phantom `--resume`,
+ * no truncated session id, no missing permission flag.
+ */
+export function formatCommandForDisplay(program, args = [], prompt = '') {
+  const quote = (value) => (/[\s"'\\$`]/.test(value) ? JSON.stringify(value) : value);
+  const displayArgs = args.map((arg, index) => {
+    if (index === args.length - 1 && prompt && arg === prompt) return '"<任务指令>"';
+    return quote(String(arg));
+  });
+  return `$ ${[program, ...displayArgs].join(' ')}`;
+}
+
+const TERMINATE_GRACE_MS = 2000;
+
+/**
  * Run a CLI process and stream its stdout lines to `onLine`.
+ * The worker is spawned as its own process-group leader (`detached: true`) so a
+ * timeout can tear down the whole tree, not just the direct child. On timeout:
+ * SIGTERM the group, then SIGKILL the group after a 2s grace period.
  * Resolves `{ code, stderr, durationMs }`; rejects on spawn error or timeout.
  */
 export function runCliProcess({ bin, args, cwd, timeoutMs = 240000, timeoutMessage = 'CLI 执行超时', onLine = () => {} }) {
@@ -90,6 +110,29 @@ export function runCliProcess({ bin, args, cwd, timeoutMs = 240000, timeoutMessa
       settle(value);
     };
 
+    const groupExists = () => {
+      if (!child?.pid) return false;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (err) {
+        // ESRCH means the whole group is already gone; anything else (e.g.
+        // EPERM) is treated as "still there" so we still attempt SIGKILL.
+        return err.code !== 'ESRCH';
+      }
+    };
+
+    const signalGroup = (signal) => {
+      if (!child?.pid) return false;
+      try {
+        process.kill(-child.pid, signal);
+        return true;
+      } catch (err) {
+        // The group may have exited between the existence check and the kill.
+        return err.code === 'ESRCH' ? false : true;
+      }
+    };
+
     const emitLine = (line) => {
       try {
         onLine(line);
@@ -103,6 +146,7 @@ export function runCliProcess({ bin, args, cwd, timeoutMs = 240000, timeoutMessa
         cwd,
         env: cliEnv(),
         shell: false,
+        detached: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
     } catch (err) {
@@ -111,12 +155,14 @@ export function runCliProcess({ bin, args, cwd, timeoutMs = 240000, timeoutMessa
     }
 
     timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // already gone
-      }
+      signalGroup('SIGTERM');
       finish(reject, new Error(timeoutMessage));
+      // Keep this timer referenced: the orchestrator must not exit before the
+      // grace period has elapsed and SIGKILL has been delivered to stubborn
+      // grandchildren that ignore SIGTERM.
+      setTimeout(() => {
+        if (groupExists()) signalGroup('SIGKILL');
+      }, TERMINATE_GRACE_MS);
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
