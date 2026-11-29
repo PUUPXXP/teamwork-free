@@ -108,7 +108,7 @@ flowchart TD
 
 | CLI | 兼容版本 | 验证命令 | 本项目依赖的参数契约 |
 | :--- | :--- | :--- | :--- |
-| 豆包 | `>= <doubao-version>` | `doubao --version` | `-C` / `--resume` / `--model` / `--effort` / `--permission-mode always_allow` / `--output-format stream-json` / `-p` |
+| 豆包 | `>= <doubao-version>`（实测 2.38.4） | `doubao --version` | `-C` / `--resume` / `--model` / `--effort` / `--permission-mode ask_risky` / `--output-format stream-json` / `-p` |
 | CodeBuddy | `>= <codebuddy-version>` | `codebuddy --version`（或 `cbc --version`） | `-p` / `--model` / `--output-format stream-json` / `--include-partial-messages` / `--tools` / `--resume` / `-- <prompt>` |
 | Codex | `>= <codex-version>` | `codex --version` | `exec -C` / `-s workspace-write` / `--skip-git-repo-check` / `--json` / `-- <prompt>` |
 
@@ -265,7 +265,7 @@ teamwork-free/
 │   │   ├── process.mjs      # 子进程启动（detached 进程组）、超时 SIGTERM→SIGKILL 杀树、stream-json 行缓冲
 │   │   └── state.mjs        # state.json 原子落盘 + 完结任务裁剪、verdict 状态机门禁、派单/通过统计记账
 │   ├── adapters/
-│   │   ├── doubao.mjs       # 豆包 CLI 参数构造与 stream-json 解析（保留 always_allow 待实机核验）
+│   │   ├── doubao.mjs       # 豆包 CLI 参数构造与 stream-json 解析（permission-mode 实测为 ask_risky）
 │   │   ├── codebuddy.mjs    # CodeBuddy CLI 参数构造与 stream-json 解析（保留 -p 传参结构）
 │   │   └── codex.mjs        # Codex CLI 两振救援适配（codex exec --json）
 │   ├── config/

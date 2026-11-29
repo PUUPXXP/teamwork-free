@@ -1,7 +1,7 @@
 /**
  * 豆包 CLI adapter: argv construction + stream-json interpretation.
- * The permission flag is intentionally kept as `always_allow` for later
- * real-machine verification (stage 3 must not change its order).
+ * `ask_risky` is the verified non-interactive permission mode on doubao 2.38.4;
+ * `always_allow` is rejected by the CLI as an unavailable mode.
  */
 import {
   computeTps,
@@ -27,7 +27,7 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
     const bin = resolveCliBin(model.bin || 'doubao');
     if (!bin) throw new Error('未找到 doubao CLI，请检查安装状态');
 
-    const permMode = 'always_allow';
+    const permMode = 'ask_risky';
     const args = ['-C', projectDir];
     if (resume && sessionId) {
       args.push('--resume', sessionId);
