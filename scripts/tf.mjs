@@ -1,15 +1,58 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TOKEN_HEADER, isWellFormedToken } from './core/security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_SCRIPT = path.join(__dirname, 'server.mjs');
 const BASE_URL = (process.env.TEAMWORK_FREE_URL || 'http://127.0.0.1:8799').replace(/\/+$/, '');
+const DATA_DIR = process.env.TEAMWORK_FREE_DATA_DIR
+  ? path.resolve(process.env.TEAMWORK_FREE_DATA_DIR)
+  : path.join(__dirname, '..', 'data');
+const SECRET_FILE = process.env.TEAMWORK_FREE_SECRET_FILE
+  ? path.resolve(process.env.TEAMWORK_FREE_SECRET_FILE)
+  : path.join(DATA_DIR, 'secret');
+
+let cachedToken = '';
+
+function readTokenFromDisk() {
+  if (cachedToken) return cachedToken;
+  try {
+    const raw = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+    if (isWellFormedToken(raw)) cachedToken = raw.toLowerCase();
+  } catch {
+    // Server not booted yet — the write-token helper below retries.
+  }
+  return cachedToken;
+}
+
+/** Read the write token, retrying briefly because the server generates it on boot. */
+async function getWriteToken(timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const token = readTokenFromDisk();
+    if (token) return token;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(
+    `无法读取写令牌 ${SECRET_FILE}。请确认 Teamwork Free 服务已启动（node scripts/server.mjs），` +
+      `或检查 TEAMWORK_FREE_DATA_DIR / TEAMWORK_FREE_SECRET_FILE 设置。`
+  );
+}
+
+function withToken(headers = {}, token = '') {
+  const merged = { ...headers };
+  if (token) merged[TOKEN_HEADER] = token;
+  return merged;
+}
 
 async function ensureServer() {
+  const healthHeaders = () => withToken({}, readTokenFromDisk());
   try {
-    const r = await fetch(`${BASE_URL}/api/health`);
+    const r = await fetch(`${BASE_URL}/api/health`, { headers: healthHeaders() });
     if (r.ok) return;
   } catch {
     // spawn background daemon
@@ -28,7 +71,7 @@ async function ensureServer() {
   for (let i = 0; i < 25; i++) {
     await new Promise((r) => setTimeout(r, 150));
     try {
-      const check = await fetch(`${BASE_URL}/api/health`);
+      const check = await fetch(`${BASE_URL}/api/health`, { headers: healthHeaders() });
       if (check.ok) return;
     } catch {
       // wait
@@ -57,12 +100,19 @@ function parseFlags(argv) {
 }
 
 async function postJson(endpoint, body) {
+  const token = await getWriteToken();
   const resp = await fetch(`${BASE_URL}${endpoint}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: withToken({ 'Content-Type': 'application/json' }, token),
     body: JSON.stringify(body)
   });
-  const data = await resp.json();
+  const raw = await resp.text();
+  let data = {};
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    data = { error: raw };
+  }
   if (!resp.ok) {
     throw new Error(data.error || `HTTP ${resp.status}`);
   }
@@ -74,7 +124,11 @@ async function main() {
   await ensureServer();
 
   if (cmd === 'up' || cmd === 'status') {
-    const resp = await fetch(`${BASE_URL}/api/state`);
+    const token = readTokenFromDisk();
+    const resp = await fetch(`${BASE_URL}/api/state`, { headers: withToken({}, token) });
+    if (!resp.ok) {
+      throw new Error(`读取项目状态失败: HTTP ${resp.status}`);
+    }
     const st = await resp.json();
     console.log(
       JSON.stringify(

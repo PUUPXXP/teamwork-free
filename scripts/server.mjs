@@ -6,13 +6,32 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  TOKEN_HEADER,
+  createCorsPolicy,
+  createHostPolicy,
+  createTokenVerifier,
+  ensureSecret,
+  evaluateProjectDir,
+  evaluateReadAccess,
+  evaluateWriteAccess,
+  resolveAllowedRoots
+} from './core/security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
 const WEB_DIR = path.join(SKILL_ROOT, 'web');
-const DATA_DIR = path.join(SKILL_ROOT, 'data');
+const DATA_DIR = process.env.TEAMWORK_FREE_DATA_DIR
+  ? path.resolve(process.env.TEAMWORK_FREE_DATA_DIR)
+  : path.join(SKILL_ROOT, 'data');
+const SECRET_FILE = process.env.TEAMWORK_FREE_SECRET_FILE
+  ? path.resolve(process.env.TEAMWORK_FREE_SECRET_FILE)
+  : path.join(DATA_DIR, 'secret');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const PROJECTS_ROOT = path.join(os.homedir(), 'teamwork_projects');
+const PROJECTS_ROOT = process.env.TEAMWORK_FREE_PROJECTS_ROOT
+  ? path.resolve(process.env.TEAMWORK_FREE_PROJECTS_ROOT)
+  : path.join(os.homedir(), 'teamwork_projects');
+const ALLOWED_ROOTS_RAW = process.env.TEAMWORK_ALLOWED_ROOTS || '';
 const PORT = Number(process.env.TEAMWORK_FREE_PORT || 8799);
 const HOST = '127.0.0.1';
 
@@ -45,8 +64,16 @@ const LOCKED_MODELS = {
   }
 };
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(PROJECTS_ROOT, { recursive: true });
+
+// Read/write split auth: the web dashboard is read-only and never sees this token.
+// It is persisted at data/secret with 0o600 so only the local operator can read it.
+const SECRET_STATE = ensureSecret(SECRET_FILE);
+const verifyWriteToken = createTokenVerifier(SECRET_STATE.token);
+const corsPolicy = createCorsPolicy({ port: PORT, originHost: HOST });
+const hostPolicy = createHostPolicy({ port: PORT, host: HOST });
+const allowedRoots = resolveAllowedRoots(ALLOWED_ROOTS_RAW, { homeDir: os.homedir() });
 
 function resolveBin(name) {
   const dirs = [...EXTRA_BIN_DIRS, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
@@ -711,8 +738,7 @@ function readJsonBody(req) {
 function sendJson(res, status, obj) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*'
+    'Cache-Control': 'no-store'
   });
   res.end(JSON.stringify(obj, null, 2));
 }
@@ -732,8 +758,7 @@ async function handleApi(req, res, urlObj) {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': '*'
+      Connection: 'keep-alive'
     });
     res.write(`event: snapshot\ndata: ${JSON.stringify(buildPublicSnapshot())}\n\n`);
     sseClients.add(res);
@@ -763,7 +788,22 @@ async function handleApi(req, res, urlObj) {
       .replace(/[^a-z0-9_\-\u4e00-\u9fa5]+/g, '-')
       .replace(/^-+|-+$/g, '') || `project-${Date.now()}`;
 
-    const projectDir = body.custom_dir ? path.resolve(body.custom_dir) : path.join(PROJECTS_ROOT, slug);
+    // Path boundary: `custom_dir` must resolve (via fs.realpathSync, incl. the
+    // nearest existing parent for a not-yet-created leaf) inside PROJECTS_ROOT
+    // or an explicit TEAMWORK_ALLOWED_ROOTS entry. Anything else is a 400.
+    const rawCustomDir = body.custom_dir === undefined || body.custom_dir === null ? '' : String(body.custom_dir).trim();
+    const candidateDir = rawCustomDir || path.join(PROJECTS_ROOT, slug);
+    const boundary = evaluateProjectDir(candidateDir, {
+      projectsRoot: PROJECTS_ROOT,
+      extraRoots: allowedRoots.accepted,
+      homeDir: os.homedir()
+    });
+    if (!boundary.ok) {
+      return sendJson(res, rawCustomDir ? 400 : 500, {
+        error: `${rawCustomDir ? 'custom_dir 校验未通过' : '默认项目目录不可用'}：${boundary.error}`
+      });
+    }
+    const projectDir = boundary.dir;
     const twDir = path.join(projectDir, '.teamwork');
     fs.mkdirSync(twDir, { recursive: true });
 
@@ -1225,6 +1265,7 @@ const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8'
 };
@@ -1233,20 +1274,52 @@ const server = http.createServer(async (req, res) => {
   try {
     const urlObj = new URL(req.url || '/', `http://${HOST}:${PORT}`);
     if (urlObj.pathname.startsWith('/api/')) {
+      // Strict CORS: only the allow-listed dashboard Origin gets ACAO; never `*`.
+      const allowedOrigin = corsPolicy.apply(req, res);
+
+      if (!hostPolicy.isAllowed(req.headers.host)) {
+        return sendJson(res, 403, { error: `Host 头被拒绝: ${req.headers.host}` });
+      }
+
       if (req.method === 'OPTIONS') {
+        if (!allowedOrigin) {
+          return sendJson(res, 403, { error: '预检请求被拒绝：Origin 不在白名单内' });
+        }
         res.writeHead(204, {
-          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Origin': allowedOrigin,
           'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type'
+          'Access-Control-Allow-Headers': `Content-Type, ${TOKEN_HEADER}`,
+          'Access-Control-Max-Age': '600'
         });
         return res.end();
+      }
+
+      // Read/write split: GET/HEAD are token-free but same-origin only;
+      // every POST is cross-origin-blocked and requires x-tf-token.
+      const isWriteMethod = req.method !== 'GET' && req.method !== 'HEAD';
+      const gate = isWriteMethod
+        ? evaluateWriteAccess({
+            origin: req.headers.origin,
+            token: req.headers[TOKEN_HEADER],
+            policy: corsPolicy,
+            verifyToken: verifyWriteToken
+          })
+        : evaluateReadAccess({
+            origin: req.headers.origin,
+            secFetchSite: req.headers['sec-fetch-site'],
+            policy: corsPolicy
+          });
+
+      if (!gate.ok) {
+        return sendJson(res, 403, { error: gate.error });
       }
       return await handleApi(req, res, urlObj);
     }
 
     const relPath = urlObj.pathname === '/' ? 'index.html' : urlObj.pathname.replace(/^\/+/, '');
     const safePath = path.normalize(path.join(WEB_DIR, relPath));
-    if (!safePath.startsWith(WEB_DIR) || !fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
+    const insideWebDir = safePath === WEB_DIR || safePath.startsWith(`${WEB_DIR}${path.sep}`);
+    if (!insideWebDir || !fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Not Found');
     }
@@ -1264,4 +1337,15 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[Teamwork Free] Live Dashboard & Orchestrator listening on http://${HOST}:${PORT}`);
+  const secretLabel = path.relative(SKILL_ROOT, SECRET_FILE);
+  const displaySecret = secretLabel && !secretLabel.startsWith('..') ? secretLabel : SECRET_FILE;
+  console.log(
+    `[Teamwork Free] write token ${SECRET_STATE.created ? 'generated' : 'loaded'} at ${displaySecret} (mode 0600) · every POST /api/* requires ${TOKEN_HEADER}`
+  );
+  if (allowedRoots.rejected.length > 0) {
+    console.warn(
+      `[Teamwork Free] TEAMWORK_ALLOWED_ROOTS 忽略了 ${allowedRoots.rejected.length} 个条目: ` +
+        allowedRoots.rejected.map((r) => `${r.entry} (${r.reason})`).join('; ')
+    );
+  }
 });

@@ -1,7 +1,22 @@
+import { buildEmptyFeed, buildFileChips, buildTaskFeedRow } from './render.mjs';
+
 (() => {
   const CIRCUMFERENCE = 2 * Math.PI * 46; // ~289.03
 
   const el = (id) => document.getElementById(id);
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function svgNode(tag) {
+    return document.createElementNS(SVG_NS, tag);
+  }
+
+  function setAttrs(node, attrs) {
+    for (const [key, value] of Object.entries(attrs)) {
+      node.setAttribute(key, String(value));
+    }
+    return node;
+  }
 
   function fmtNum(n) {
     const v = Number(n || 0);
@@ -77,7 +92,7 @@
   function renderTerminalBuffer(worker, buffer = []) {
     const container = el(`term-${worker}`);
     if (!container) return;
-    container.innerHTML = '';
+    container.replaceChildren();
     if (!buffer.length) {
       const ph = document.createElement('div');
       ph.className = 'term-placeholder';
@@ -103,12 +118,22 @@
     const height = 38;
     const pad = 5;
     const maxV = Math.max(...vals, 20);
+    const stroke = /^#[0-9a-f]{3,8}$/i.test(String(color || '')) ? String(color) : '#38bdf8';
 
     if (vals.length === 1) {
       const y = height - pad - (vals[0] / maxV) * (height - pad * 2);
-      svg.innerHTML = `
-        <line x1="0" y1="${y}" x2="${width}" y2="${y}" stroke="${color}" stroke-width="2" stroke-dasharray="4 4" opacity="0.65"/>
-      `;
+      svg.replaceChildren(
+        setAttrs(svgNode('line'), {
+          x1: 0,
+          y1: y.toFixed(2),
+          x2: width,
+          y2: y.toFixed(2),
+          stroke,
+          'stroke-width': 2,
+          'stroke-dasharray': '4 4',
+          opacity: '0.65'
+        })
+      );
       return;
     }
 
@@ -118,18 +143,25 @@
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
 
-    const areaPts = `0,${height} ${pts.join(' ')} ${width},${height}`;
     const gradId = `grad-${svgId}`;
-    svg.innerHTML = `
-      <defs>
-        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${color}" stop-opacity="0.36"/>
-          <stop offset="100%" stop-color="${color}" stop-opacity="0.0"/>
-        </linearGradient>
-      </defs>
-      <polygon points="${areaPts}" fill="url(#${gradId})"/>
-      <polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-    `;
+    const defs = svgNode('defs');
+    const gradient = setAttrs(svgNode('linearGradient'), { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' });
+    gradient.appendChild(setAttrs(svgNode('stop'), { offset: '0%', 'stop-color': stroke, 'stop-opacity': '0.36' }));
+    gradient.appendChild(setAttrs(svgNode('stop'), { offset: '100%', 'stop-color': stroke, 'stop-opacity': '0.0' }));
+    defs.appendChild(gradient);
+
+    const areaPts = `0,${height} ${pts.join(' ')} ${width},${height}`;
+    const polygon = setAttrs(svgNode('polygon'), { points: areaPts, fill: `url(#${gradId})` });
+    const polyline = setAttrs(svgNode('polyline'), {
+      points: pts.join(' '),
+      fill: 'none',
+      stroke,
+      'stroke-width': '2.2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round'
+    });
+
+    svg.replaceChildren(defs, polygon, polyline);
   }
 
   function updateWorkerBrief(worker, liveInfo, lastTaskForWorker) {
@@ -154,10 +186,7 @@
       roleTag.textContent = `${roleLabel(active.role)} · 第 ${active.attemptNo || 1} 轮`;
       titleEl.textContent = active.title;
       descEl.textContent = active.brief || active.title;
-      filesEl.innerHTML = (active.allowFiles || [])
-        .slice(0, 5)
-        .map((f) => `<span class="file-chip">🔒 ${f}</span>`)
-        .join('');
+      filesEl.replaceChildren(...buildFileChips(document, active.allowFiles || [], { locked: true }));
       el(`live-time-${worker}`).textContent = fmtSec(liveInfo.elapsedMs);
       el(`live-tps-${worker}`).textContent = Number(liveInfo.liveTps || 0).toFixed(1);
       el(`live-tok-${worker}`).textContent = fmtNum(liveInfo.liveTokens || 0);
@@ -167,10 +196,7 @@
       titleEl.textContent = lastTaskForWorker.title;
       descEl.textContent = lastTaskForWorker.brief || '已完成上一轮执行，当前空闲待命';
       const touched = lastAttempt?.touchedFiles || lastTaskForWorker.allowFiles || [];
-      filesEl.innerHTML = touched
-        .slice(0, 5)
-        .map((f) => `<span class="file-chip">${f}</span>`)
-        .join('');
+      filesEl.replaceChildren(...buildFileChips(document, touched));
       if (lastAttempt) {
         el(`live-time-${worker}`).textContent = fmtSec(lastAttempt.durationMs);
         el(`live-tps-${worker}`).textContent = Number(lastAttempt.tps || 0).toFixed(1);
@@ -260,43 +286,34 @@
     // Mini milestone task feed
     const feed = el('taskFeed');
     if (!tasks.length) {
-      feed.innerHTML = '<div class="empty-feed">暂无历史里程碑任务 · 启动首个项目后在此展示</div>';
+      feed.replaceChildren(buildEmptyFeed(document, '暂无历史里程碑任务 · 启动首个项目后在此展示'));
     } else {
-      feed.innerHTML = tasks
-        .slice(0, 6)
-        .map((t) => {
-          const lastAttempt = t.attempts?.[t.attempts.length - 1];
-          const wKey = lastAttempt?.worker || t.primaryWorker;
-          const wLabel = wKey === 'doubao' ? 'DeepSeek' : wKey === 'codebuddy' ? '混元4' : 'Codex';
-          const pill = taskStatusPill(t);
-          const tok = (t.attempts || []).reduce((s, a) => s + (a.promptTokens || 0) + (a.completionTokens || 0), 0);
-          const dur = (t.attempts || []).reduce((s, a) => s + (a.durationMs || 0), 0);
-          return `
-            <div class="feed-row" title="${(t.brief || '').replace(/"/g, '&quot;')}">
-              <div class="feed-left">
-                <span class="feed-worker-tag tag-${wKey}">${wLabel}</span>
-                <span class="feed-title">${t.title}</span>
-              </div>
-              <div class="feed-right">
-                <span>${fmtSec(dur)} · ${fmtNum(tok)} tok</span>
-                <span class="state-pill ${pill.cls}">${pill.text}</span>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
+      const rows = tasks.slice(0, 6).map((t) => {
+        const lastAttempt = t.attempts?.[t.attempts.length - 1];
+        const wKey = lastAttempt?.worker || t.primaryWorker;
+        const wLabel = wKey === 'doubao' ? 'DeepSeek' : wKey === 'codebuddy' ? '混元4' : 'Codex';
+        const pill = taskStatusPill(t);
+        const tok = (t.attempts || []).reduce((s, a) => s + (a.promptTokens || 0) + (a.completionTokens || 0), 0);
+        const dur = (t.attempts || []).reduce((s, a) => s + (a.durationMs || 0), 0);
+        return buildTaskFeedRow(document, {
+          brief: t.brief || '',
+          workerKey: wKey,
+          workerLabel: wLabel,
+          title: t.title || '',
+          metaText: `${fmtSec(dur)} · ${fmtNum(tok)} tok`,
+          statusCls: pill.cls,
+          statusText: pill.text
+        });
+      });
+      feed.replaceChildren(...rows);
     }
   }
 
-  // Bind buttons
+  // Bind buttons — the dashboard is read-only: "清屏" only clears the local view.
+  // It never calls a write endpoint and never holds the data/secret write token.
   document.querySelectorAll('[data-clear]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
       const worker = btn.getAttribute('data-clear');
-      await fetch('/api/terminal/clear', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ worker })
-      });
       renderTerminalBuffer(worker, []);
     });
   });

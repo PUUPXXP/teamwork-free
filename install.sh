@@ -39,7 +39,8 @@ fi
 mkdir -p "${TARGET_DIR}/scripts" "${TARGET_DIR}/web"
 
 install -m 0644 "${REPO_ROOT}/SKILL.md" "${SKILL_PATH}"
-cp -f "${REPO_ROOT}"/scripts/*.mjs "${TARGET_DIR}/scripts/"
+# -R keeps scripts/core/ (security core module) alongside the CLI entrypoints.
+cp -Rf "${REPO_ROOT}/scripts/." "${TARGET_DIR}/scripts/"
 cp -Rf "${REPO_ROOT}/web/." "${TARGET_DIR}/web/"
 ok "已安装 SKILL.md / scripts/ / web/"
 

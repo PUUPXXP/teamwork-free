@@ -205,16 +205,21 @@ teamwork-free/
 ├── package.json             # 项目元信息 / npm scripts / 测试入口
 ├── install.sh               # 一键安装脚本：将技能安装到 Antigravity 技能目录
 ├── scripts/
+│   ├── core/
+│   │   └── security.mjs     # 安全内核：写令牌、严格 CORS、Host 白名单、项目目录边界校验
 │   ├── server.mjs           # 本地编排服务：HTTP API、SSE 推送、CLI 执行、快照审计、看板托管
-│   └── tf.mjs               # 轻量 CLI 包装器：确保服务在线并转发子命令
+│   └── tf.mjs               # 轻量 CLI 包装器：确保服务在线、自动附带写令牌并转发子命令
 ├── tests/
-│   └── smoke.test.mjs       # 冒烟测试：核心命令与服务的快速验证
+│   ├── smoke.test.mjs       # 冒烟测试：核心命令与服务的快速验证
+│   └── security.test.mjs    # 安全回归：鉴权 / CORS / 路径边界 / XSS
 ├── web/
 │   ├── index.html           # 看板结构：双 CLI 终端、图表区、Codex 抽屉
 │   ├── styles.css           # 主题与配色（豆包青 / 混元绿 / Codex 琥珀）
-│   └── app.js               # SSE 客户端与 SVG 图表渲染
-└── data/
-    └── state.json           # 运行时状态（项目、任务、统计），自动生成
+│   ├── render.mjs           # 纯 DOM 渲染器（textContent 写入，供看板与安全测试共用）
+│   └── app.js               # SSE 客户端与 SVG 图表渲染（只读，不持有写令牌）
+└── data/                    # 运行时目录（git 忽略）
+    ├── state.json           # 运行时状态（项目、任务、统计），自动生成
+    └── secret              # 写接口令牌，首次启动生成，权限 0600
 ```
 
 > 项目沙盒统一位于 `$HOME/teamwork_projects/<project-slug>`，每个项目内含独立的 `.teamwork/BRIEF.md` 与 `.teamwork/PROGRESS.md`。
@@ -224,7 +229,11 @@ teamwork-free/
 - **文件独占锁**：每个任务在 `--allow-files` 声明的路径之外无权落盘；服务端在任务前后做工作区快照 diff，越权改动记为 `ownership_violations`，只读模式下任何改动都会被视为违规。
 - **只读交叉初审**：CodeBuddy 采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包采用**只读指令约束**，并通过任务前后快照 diff 审计 `accidental_edits` 是否为空，确保审查过程零落盘。
 - **零成本硬锁**：模型 ID 写死在 `LOCKED_MODELS` 中，核心工作只用 `credit: 0` 的免费模型；付费的 Codex 仅在两振未过时经显式升级触发。
-- **本地回环绑定**：服务仅监听 `127.0.0.1:8799`，并为本地地址设置 `NO_PROXY`；静态文件服务做路径穿越校验（`safePath` 必须位于 `web/` 目录内）。
+- **本地回环绑定**：服务仅监听 `127.0.0.1:8799`，并为本地地址设置 `NO_PROXY`；静态文件服务做路径穿越校验（`safePath` 必须位于 `web/` 目录内），并校验 `Host` 头为回环地址，阻断 DNS rebinding。
+- **读写分离 Token 鉴权**：首次启动在 `data/secret` 生成 24 字节随机 hex 写令牌（强制 `0600`）。`GET /api/health|state|events` 为只读接口，无需令牌，但浏览器请求仅限同源；**所有** `POST /api/*` 必须携带 `x-tf-token`，缺失或错误一律 `403`。`tf.mjs` 会自动读取并附带该令牌；手工调用时用 `TOKEN=$(cat data/secret)` 传入请求头即可。
+- **严格 CORS 白名单**：不再返回通配符形式的 `Access-Control-Allow-Origin`，仅回显 `http://127.0.0.1:<port>` 这一个 Origin；其他 Origin 既拿不到 ACAO 头，其 `OPTIONS` 预检也会被 `403` 直接拒绝。跨源 `POST` 即使持有合法令牌同样拒绝。
+- **项目目录边界**：`init-project --dir` 默认只能落在 `PROJECTS_ROOT` 内，并用 `fs.realpathSync`（对尚未创建的末级路径校验最近已存在父目录的真实路径）阻止软链接逃逸；可用 `TEAMWORK_ALLOWED_ROOTS`（冒号分隔）显式放行已有仓库父目录，但 `/`、`/etc`、`$HOME` 等系统/凭据高危路径被硬性禁止，越界一律 `400`。
+- **看板只读 + XSS 防护**：Web 端只调用只读接口，前端从不持有写令牌；所有任务标题、简介、文件锁 chip 与终端输出均通过 `document.createElement` + `textContent` 渲染（`web/render.mjs`），不再拼接 `innerHTML`，存储型 XSS 载荷只会以纯文本显示。
 - **原子状态写入**：`state.json` 通过临时文件 + `rename` 原子落盘，避免中断导致状态损坏。
 - **命令安全**：CLI 以 `spawn(..., { shell: false })` 启动，避免 shell 注入；任务超时自动 `SIGTERM` 回收。
 
