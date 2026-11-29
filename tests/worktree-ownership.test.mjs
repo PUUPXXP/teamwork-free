@@ -25,6 +25,7 @@ const MOCK_CLI_SOURCE = `#!/usr/bin/env node
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const cwd = process.cwd();
 const args = process.argv.slice(2);
@@ -68,6 +69,13 @@ for (let i = 0; i < ops.length; i++) {
   } else if (op.op === 'rename') {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.renameSync(target, to);
+  } else if (op.op === 'commit') {
+    execFileSync('git', ['add', '-A'], { cwd, stdio: 'ignore' });
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Mock CLI', '-c', 'user.email=mock@test.local', 'commit', '-m', String(op.message || 'mock self-commit')],
+      { cwd, stdio: 'ignore' }
+    );
   }
 }
 
@@ -469,6 +477,73 @@ test('worktree ownership isolation: full audit, parallel merge, read-only protec
       assert.equal(res.body.merged, false);
       assert.ok(fs.existsSync(path.join(projectDir, 'src', 'keep.txt')));
       assert.equal(fs.existsSync(path.join(projectDir, 'docs', 'moved.txt')), false);
+      assertWorkspaceClean(projectDir);
+    });
+
+    await t.test('worker 自行 git commit 越权文件后仍审计拦截，主工作区无污染', async () => {
+      const res = await postJson(
+        '/api/tasks/run',
+        baseBody({
+          worker: 'doubao',
+          role: 'coding',
+          title: 'self-commit ownership bypass',
+          allow_files: 'src/',
+          prompt: mockPrompt({
+            ops: [
+              { op: 'write', path: 'victim.txt', content: 'stolen by worker commit\n' },
+              { op: 'commit', message: 'worker self-commit victim' },
+              { op: 'write', path: 'src/after-self-commit.mjs', content: 'export const after = 1;\n' }
+            ],
+            say: 'self-commit violation done'
+          })
+        }),
+        token
+      );
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.task_status, 'ownership_warning');
+      assert.equal(res.body.merged, false, '自 commit 的越权变更绝不能合入');
+      assert.ok(res.body.touched_files.includes('victim.txt'), '已 commit 的越权文件必须进入审计');
+      assert.ok(
+        res.body.touched_files.includes('src/after-self-commit.mjs'),
+        'commit 之后的合规文件也必须进入审计'
+      );
+      assert.deepEqual(res.body.ownership_violations, ['victim.txt']);
+      assert.equal(
+        fs.readFileSync(path.join(projectDir, 'victim.txt'), 'utf8'),
+        'precious\n',
+        '主工作区 victim.txt 必须保持原样'
+      );
+      assert.equal(fs.existsSync(path.join(projectDir, 'src', 'after-self-commit.mjs')), false);
+      assertWorkspaceClean(projectDir);
+    });
+
+    await t.test('worker 自行 git commit 合规文件且工作区干净时仍能正确合并', async () => {
+      const res = await postJson(
+        '/api/tasks/run',
+        baseBody({
+          worker: 'doubao',
+          role: 'coding',
+          title: 'self-commit compliant merge',
+          allow_files: 'src/',
+          prompt: mockPrompt({
+            ops: [
+              { op: 'write', path: 'src/self-committed.mjs', content: 'export const selfCommitted = 1;\n' },
+              { op: 'commit', message: 'worker self-commit allowed file' }
+            ],
+            say: 'self-commit compliant done'
+          })
+        }),
+        token
+      );
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.task_status, 'awaiting_review');
+      assert.deepEqual(res.body.ownership_violations, []);
+      assert.ok(res.body.touched_files.includes('src/self-committed.mjs'), '已 commit 的合规文件必须进入审计');
+      assert.equal(res.body.merged, true, '已 commit 的合规变更必须合入主分支');
+      assert.equal(
+        fs.readFileSync(path.join(projectDir, 'src', 'self-committed.mjs'), 'utf8'),
+        'export const selfCommitted = 1;\n'
+      );
       assertWorkspaceClean(projectDir);
     });
 

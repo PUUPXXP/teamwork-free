@@ -296,6 +296,31 @@ test('security hardening: split token auth, strict CORS, path boundary, XSS', as
       assert.match(body.error || '', /custom_dir|目录越界/);
     });
 
+    await t.test('POST /api/tasks/run rejects an out-of-bound project_dir with 400 and creates no worktree', async () => {
+      const outside = path.join(sandbox.root, 'outside-project');
+      fs.mkdirSync(outside, { recursive: true });
+      const before = await (await fetch(`${BASE_URL}/api/state`)).json();
+      const res = await postJson(
+        `${BASE_URL}/api/tasks/run`,
+        {
+          worker: 'doubao',
+          role: 'coding',
+          project_dir: outside,
+          allow_files: 'src/',
+          prompt: 'attempt path boundary bypass'
+        },
+        { 'x-tf-token': token }
+      );
+      const body = await res.json();
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.match(body.error || '', /project_dir|目录越界/);
+      assert.equal(fs.existsSync(path.join(outside, '.worktrees')), false, '越界目录不得创建 worktree');
+      assert.equal(fs.existsSync(path.join(outside, '.git')), false, '越界目录不得被初始化为 git 仓库');
+
+      const after = await (await fetch(`${BASE_URL}/api/state`)).json();
+      assert.equal(after.tasks.length, before.tasks.length, '越界请求不得创建任务');
+    });
+
     await t.test('custom_dir cannot escape PROJECTS_ROOT through a symlinked parent', async () => {
       const linkDir = path.join(sandbox.projectsRoot, 'link-to-tmp');
       fs.symlinkSync('/tmp', linkDir);

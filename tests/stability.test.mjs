@@ -203,6 +203,17 @@ test('stability boundaries: prompt guard, body cutoff, process-tree reap, task a
       assert.match(blank.body.error, /prompt/i);
     });
 
+    await t.test('非法 JSON 请求体返回 400 而非 500', async () => {
+      const res = await fetch(`${BASE_URL}/api/tasks/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-tf-token': token },
+        body: '{"prompt":'
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.match(body.error || '', /Invalid JSON/i);
+    });
+
     await t.test('Content-Length 超过上限时立即断开连接', async () => {
       const oversized = MAX_BODY_BYTES + 1024;
       const headers =

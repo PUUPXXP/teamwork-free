@@ -130,15 +130,34 @@ export function recordTaskAssignment(state, task, workerKey, { isNewTask = false
 }
 
 /**
- * Hard gate for `verdict passed`: cross-review must have been executed first.
+ * Hard gate for `verdict passed`: cross-review must have been executed first
+ * for this round, and the task must not be in a non-reviewable state.
  * `force: true` (CLI `--force`) is the only bypass.
  */
 export function evaluateVerdictGate(task, { force = false } = {}) {
   if (force) return { ok: true, forced: true };
+
+  const blockedStatuses = {
+    ownership_warning: '任务存在越权文件改动，必须先处理归属告警',
+    merge_conflict: '任务合并冲突，必须先解决冲突并重新验证',
+    error: '任务上一轮执行失败，必须重新运行成功后才能验收',
+    running: '任务仍在执行中，不能提前验收',
+    codex_rescuing: 'Codex 救援仍在执行中，不能提前验收'
+  };
+  if (blockedStatuses[task.status]) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'STATE_GATE_BLOCKED',
+      error: `当前任务状态为 ${task.status}：${blockedStatuses[task.status]}；如确需跳过，请显式传 force: true (--force)。`
+    };
+  }
+
   if (!task.crossReview) {
     return {
       ok: false,
       status: 409,
+      code: 'CROSS_REVIEW_REQUIRED',
       error: '终审通过前必须先执行 cross-review（交叉初审），当前任务尚无 crossReview 记录；如确需跳过，请显式传 force: true (--force)。'
     };
   }

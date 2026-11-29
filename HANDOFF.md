@@ -1,13 +1,14 @@
 # Teamwork Free — 改造交接与复核说明
 
-本文件面向下一位复核者（Gemini），用于在不重跑全部历史对话的前提下，快速确认本轮 4 阶段改造的范围、证据、真实 CLI 验证结果与仍未收口的风险。
+本文件面向下一位复核者（Gemini），用于在不重跑全部历史对话的前提下，快速确认 4 阶段改造、阶段 5 收口的范围、证据、真实 CLI 验证结果与仍未收口的风险。
 
 - 复核日期：2026-11-29
 - 仓库：`https://github.com/PUUPXXP/teamwork-free.git`
 - 分支：`main`
 - 基线提交：`cdb30bb`（初始公开版本）
-- 本轮最终代码提交：`0928aaf`
-- 自动化测试：`50/50` 通过，完整 TAP 日志见 `test-results/npm-test-2026-11-29.tap`
+- 阶段 5 前提交：`a7673b5`
+- 阶段 5 提交主题：`fix(audit): harden project_dir boundary, commit-aware worktree audit and error gates`
+- 自动化测试：`61/61` 通过，完整 TAP 日志见 `test-results/npm-test-2026-11-29-stage5.tap`
 
 ---
 
@@ -21,8 +22,10 @@
 | 3 | `d5fecc3` | 阶段 3 | server 模块化、模型配置外置与免费白名单硬校验、verdict 门禁、`--test-cmd` |
 | 4 | `dc4af21` | 阶段 4 | 超时进程组杀树、prompt 400、请求体超限断连、终态任务归档、文档纠偏 |
 | 5 | `0928aaf` | 实机修正 | 豆包 `--permission-mode always_allow` 改为已验证的 `ask_risky` |
+| 6 | `a7673b5` | 交接材料 | 新增 `HANDOFF.md` 与 50/50 TAP 证据 |
+| 7 | 本次提交 | 阶段 5 | `project_dir` 边界、commit 感知审计、适配器错误门禁、旧 crossReview 清除、状态门禁、精确免费白名单、细节清理 |
 
-说明：`0928aaf` 不是新增阶段，而是在真实 macOS CLI 验证中发现 `always_allow` 被 `doubao 2.38.4` 拒绝后做的参数修正。
+说明：`0928aaf` 不是新增阶段，而是在真实 macOS CLI 验证中发现 `always_allow` 被 `doubao 2.38.4` 拒绝后做的参数修正。阶段 5 是最后一次收口，不改变既有架构，只修复明确列出的缺陷。
 
 ---
 
@@ -49,7 +52,7 @@
 
 - 每次 `run` / `cross-review` / `escalate-codex` 创建独立 worktree 与一次性分支
 - 任务结束无论成败强制销毁 worktree 与临时分支
-- `git status --porcelain -uall -z` 全量审计新增、修改、删除、重命名双路径
+- `inspectWorktreeChanges` 先 `git add -A`，再用 `git diff --cached --name-status -z <baseCommit>` 对比任务基线；无论 worker 是否自行 `git commit`，新增、修改、删除、重命名/复制双路径都进入审计
 - 非只读任务必须声明 `--allow-files`，仅显式 `--unscoped` 关闭文件锁
 - 合规变更先在 worktree 内提交，再通过项目级互斥锁在主工作区 `git merge --no-ff`
 - 合并冲突自动 `merge --abort`，任务标记 `merge_conflict`
@@ -99,6 +102,33 @@
 - `README.md`
 - `SKILL.md`
 
+### 阶段 5：最后收口
+
+- `/api/tasks/run` 显式 `project_dir` 先过 `evaluateProjectDir`，越界直接 `400`，不创建 worktree；只有未传时才沿用 `activeProject.dir`
+- worktree 审计改为从 `workspace.baseCommit` 起算：先 `git add -A`，再 `git diff --cached --name-status -z <baseCommit>`，覆盖 worker 自行 commit 与未 commit 变更
+- 合并条件补齐 `HEAD !== baseCommit`：worker 已自行 commit 且工作区干净时不会被误判为空改动
+- CodeBuddy 适配器识别 `type: "error"`；豆包适配器识别 `type: "error"` 与 `result.is_error`，进程退出 0 也必须抛错
+- CodeBuddy 跨 worktree `--resume` 不再透传，改为把上一轮 `attempt.summary` 与 `commanderNotes` 注入本轮 prompt；豆包仍保留 `--resume`
+- 复用 `task_id` 开新轮次、以及 `escalate-codex` 开新轮次时清空 `task.crossReview`
+- `evaluateVerdictGate` 拒绝 `ownership_warning` / `merge_conflict` / `error` / `running` / `codex_rescuing` 直接通过
+- 免费模型白名单改为精确 `ids`，移除 `prefixes`
+- 非法 JSON 请求体 `400`；`ensureRepoBaseline` 增加一次 `git worktree prune`；SKILL / README / HANDOFF 的只读强度表述统一
+
+关键文件：
+
+- `scripts/server.mjs`
+- `scripts/core/workspace.mjs`
+- `scripts/core/state.mjs`
+- `scripts/adapters/doubao.mjs`
+- `scripts/adapters/codebuddy.mjs`
+- `tests/security.test.mjs`
+- `tests/worktree-ownership.test.mjs`
+- `tests/state-gates.test.mjs`
+- `tests/stability.test.mjs`
+- `tests/adapter-errors.test.mjs`
+- `SKILL.md`
+- `README.md`
+
 ---
 
 ## 3. 自动化测试证据
@@ -112,19 +142,20 @@ npm test
 最终结果：
 
 ```text
-# tests 50
+# tests 61
 # suites 0
-# pass 50
+# pass 61
 # fail 0
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 10127.361833
+# duration_ms 11082.438167
 ```
 
 完整 TAP 输出已提交：
 
-- `test-results/npm-test-2026-11-29.tap`
+- `test-results/npm-test-2026-11-29-stage5.tap`
+- 上一轮 50/50 证据保留在 `test-results/npm-test-2026-11-29.tap`
 
 测试文件：
 
@@ -133,6 +164,7 @@ npm test
 - `tests/worktree-ownership.test.mjs`
 - `tests/state-gates.test.mjs`
 - `tests/stability.test.mjs`
+- `tests/adapter-errors.test.mjs`
 
 测试端口分配：
 
@@ -214,21 +246,26 @@ codebuddy -p \
 
 结果：退出 `0`，实际调用 `Write`，输出 `DONE`。
 
-**已知缺陷：CodeBuddy 跨 worktree `--resume` 失效。**
+**阶段 5 已处理的 CodeBuddy 跨 worktree `--resume` 问题。**
 
-CodeBuddy 的会话文件位于：
+CodeBuddy 的会话文件按 cwd 存放：
 
 ```text
 ~/.codebuddy/projects/<encoded-cwd>/<session-id>.jsonl
 ```
 
-任务结束后 worktree 被销毁，下一次 `--resume` 在新 worktree 中执行时返回：
+任务结束后 worktree 被销毁，直接 `--resume` 会返回：
 
 ```text
 No conversation found with session ID: ...
 ```
 
-服务层当前返回 `ok: true` 但 `output` 为空，适配器没有把该 `type: "error"` 识别为失败。这是后续必须修复的返工链路问题。
+当前策略：
+
+- 不对 CodeBuddy 透传 `--resume`
+- 当 `worker === 'codebuddy' && resume` 时，把上一轮 `attempt.summary`（最多 4000 字符）与 `task.commanderNotes`（最多 2000 字符）注入新一轮 prompt
+- CodeBuddy 适配器已把 `type: "error"` 识别为失败并抛出，不再返回 `ok: true` + 空 `output`
+- 豆包仍保留原生 `--resume`
 
 ### Codex
 
@@ -315,7 +352,7 @@ http://127.0.0.1:8799
    - 复核 `scripts/adapters/doubao.mjs` 的 `ask_risky`
    - 复核 CodeBuddy 写路径参数
    - 复核 Codex `exec` 参数
-   - 特别关注 CodeBuddy 跨 worktree `--resume` 的已知缺陷
+   - 复核 CodeBuddy `resume` 的 prompt 上下文注入路径，确认没有再透传失效的 `--resume`
 
 ---
 
@@ -339,10 +376,15 @@ node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs status
 
 ## 8. 当前未收口事项
 
-- CodeBuddy 跨 worktree `--resume` 失效，需修 worktree 复用或会话目录迁移策略
-- CodeBuddy 适配器未把 `type: "error"` 识别为失败，需补错误分支
 - 豆包 `ask_risky` 是当前版本唯一验证可用的非交互权限模式，高风险操作仍可能被 CLI 拒绝
 - Windows 未适配，依赖 POSIX 进程组与负 PID 信号语义
 - 豆包只读审查仍是“提示词约束 + worktree 销毁”，不是 CLI 物理只读
+- CodeBuddy 的 `resume` 已改为上下文注入，不再复用原会话；这是 CLI 会话目录随 cwd 变化的客观限制
+
+已收口：
+
+- CodeBuddy 跨 worktree `--resume` 失效
+- CodeBuddy / 豆包适配器吞掉 `type: "error"` / `result.is_error`
+- `project_dir` 绕过、worktree 自 commit 漏审、旧 `crossReview` 绕过、非可验收状态直通
 
 以上为当前代码与实机验证的客观状态，未把未验证项写成已通过。

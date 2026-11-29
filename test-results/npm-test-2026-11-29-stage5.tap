@@ -1,0 +1,387 @@
+
+> teamwork-free@1.0.0 test
+> node --test tests/*.test.mjs
+
+TAP version 13
+# Subtest: adapter error events are fatal even when the CLI exits 0
+    # Subtest: 豆包 result.is_error 必须 reject，不能当作成功返回
+    ok 1 - 豆包 result.is_error 必须 reject，不能当作成功返回
+      ---
+      duration_ms: 2000.421875
+      type: 'test'
+      ...
+    # Subtest: CodeBuddy type:error 必须 reject，不能返回 ok + 空 output
+    ok 2 - CodeBuddy type:error 必须 reject，不能返回 ok + 空 output
+      ---
+      duration_ms: 507.044542
+      type: 'test'
+      ...
+    1..2
+ok 1 - adapter error events are fatal even when the CLI exits 0
+  ---
+  duration_ms: 2509.299125
+  type: 'test'
+  ...
+# Subtest: security hardening: split token auth, strict CORS, path boundary, XSS
+    # Subtest: data/secret is a 24-byte hex token with 0o600 permissions
+    ok 1 - data/secret is a 24-byte hex token with 0o600 permissions
+      ---
+      duration_ms: 0.536459
+      type: 'test'
+      ...
+    # Subtest: write API rejects a request without x-tf-token (403)
+    ok 2 - write API rejects a request without x-tf-token (403)
+      ---
+      duration_ms: 4.354416
+      type: 'test'
+      ...
+    # Subtest: write API rejects an incorrect x-tf-token (403)
+    ok 3 - write API rejects an incorrect x-tf-token (403)
+      ---
+      duration_ms: 4.158125
+      type: 'test'
+      ...
+    # Subtest: write API accepts the real token (not 403)
+    ok 4 - write API accepts the real token (not 403)
+      ---
+      duration_ms: 5.027792
+      type: 'test'
+      ...
+    # Subtest: preflight from a non-whitelisted Origin is rejected with 403 and no ACAO
+    ok 5 - preflight from a non-whitelisted Origin is rejected with 403 and no ACAO
+      ---
+      duration_ms: 5.616833
+      type: 'test'
+      ...
+    # Subtest: POST from a non-whitelisted Origin is rejected even with a valid token, and leaks no ACAO
+    ok 6 - POST from a non-whitelisted Origin is rejected even with a valid token, and leaks no ACAO
+      ---
+      duration_ms: 3.751709
+      type: 'test'
+      ...
+    # Subtest: cross-origin read is rejected (dashboard read isolation)
+    ok 7 - cross-origin read is rejected (dashboard read isolation)
+      ---
+      duration_ms: 3.634875
+      type: 'test'
+      ...
+    # Subtest: Sec-Fetch-Site: cross-site read is rejected
+    ok 8 - Sec-Fetch-Site: cross-site read is rejected
+      ---
+      duration_ms: 8.282541
+      type: 'test'
+      ...
+    # Subtest: Sec-Fetch-Site: same-origin read is allowed
+    ok 9 - Sec-Fetch-Site: same-origin read is allowed
+      ---
+      duration_ms: 3.11575
+      type: 'test'
+      ...
+    # Subtest: same-origin preflight is allowed and echoes the exact Origin
+    ok 10 - same-origin preflight is allowed and echoes the exact Origin
+      ---
+      duration_ms: 4.608375
+      type: 'test'
+      ...
+    # Subtest: GET /api/state stays readable for same-origin / non-browser clients and never leaks the secret
+    ok 11 - GET /api/state stays readable for same-origin / non-browser clients and never leaks the secret
+      ---
+      duration_ms: 6.547625
+      type: 'test'
+      ...
+    # Subtest: dangerous system roots are rejected even when explicitly allow-listed
+    ok 12 - dangerous system roots are rejected even when explicitly allow-listed
+      ---
+      duration_ms: 3.0465
+      type: 'test'
+      ...
+    # Subtest: custom_dir outside the allowed roots is rejected with 400
+    ok 13 - custom_dir outside the allowed roots is rejected with 400
+      ---
+      duration_ms: 6.668833
+      type: 'test'
+      ...
+    # Subtest: POST /api/tasks/run rejects an out-of-bound project_dir with 400 and creates no worktree
+    ok 14 - POST /api/tasks/run rejects an out-of-bound project_dir with 400 and creates no worktree
+      ---
+      duration_ms: 7.883083
+      type: 'test'
+      ...
+    # Subtest: custom_dir cannot escape PROJECTS_ROOT through a symlinked parent
+    ok 15 - custom_dir cannot escape PROJECTS_ROOT through a symlinked parent
+      ---
+      duration_ms: 2.521333
+      type: 'test'
+      ...
+    # Subtest: custom_dir inside TEAMWORK_ALLOWED_ROOTS is accepted
+    ok 16 - custom_dir inside TEAMWORK_ALLOWED_ROOTS is accepted
+      ---
+      duration_ms: 198.704041
+      type: 'test'
+      ...
+    # Subtest: default project dir stays inside PROJECTS_ROOT
+    ok 17 - default project dir stays inside PROJECTS_ROOT
+      ---
+      duration_ms: 193.78925
+      type: 'test'
+      ...
+    # Subtest: task feed rendering keeps a stored XSS payload as inert text
+    ok 18 - task feed rendering keeps a stored XSS payload as inert text
+      ---
+      duration_ms: 0.629833
+      type: 'test'
+      ...
+    # Subtest: file-name chips keep a stored XSS payload as inert text
+    ok 19 - file-name chips keep a stored XSS payload as inert text
+      ---
+      duration_ms: 0.235167
+      type: 'test'
+      ...
+    # Subtest: dashboard source uses DOM text nodes only and never holds the write token
+    ok 20 - dashboard source uses DOM text nodes only and never holds the write token
+      ---
+      duration_ms: 0.583584
+      type: 'test'
+      ...
+    1..20
+ok 2 - security hardening: split token auth, strict CORS, path boundary, XSS
+  ---
+  duration_ms: 629.19875
+  type: 'test'
+  ...
+# Subtest: teamwork-free dashboard smoke test
+    # Subtest: GET /api/health reports ok:true
+    ok 1 - GET /api/health reports ok:true
+      ---
+      duration_ms: 0.588542
+      type: 'test'
+      ...
+    # Subtest: GET /api/state exposes the hard-locked free models
+    ok 2 - GET /api/state exposes the hard-locked free models
+      ---
+      duration_ms: 3.986167
+      type: 'test'
+      ...
+    # Subtest: GET / serves the dashboard HTML
+    ok 3 - GET / serves the dashboard HTML
+      ---
+      duration_ms: 6.0085
+      type: 'test'
+      ...
+    1..3
+ok 3 - teamwork-free dashboard smoke test
+  ---
+  duration_ms: 164.218584
+  type: 'test'
+  ...
+# Subtest: stability boundaries: prompt guard, body cutoff, process-tree reap, task archival
+    # Subtest: prompt 缺失或空白时返回 400，不启动任何 CLI
+    ok 1 - prompt 缺失或空白时返回 400，不启动任何 CLI
+      ---
+      duration_ms: 9.398875
+      type: 'test'
+      ...
+    # Subtest: 非法 JSON 请求体返回 400 而非 500
+    ok 2 - 非法 JSON 请求体返回 400 而非 500
+      ---
+      duration_ms: 5.49175
+      type: 'test'
+      ...
+    # Subtest: Content-Length 超过上限时立即断开连接
+    ok 3 - Content-Length 超过上限时立即断开连接
+      ---
+      duration_ms: 3.674875
+      type: 'test'
+      ...
+    # Subtest: 流式 chunked 超过上限时断开连接，服务仍健康
+    ok 4 - 流式 chunked 超过上限时断开连接，服务仍健康
+      ---
+      duration_ms: 22.984167
+      type: 'test'
+      ...
+    # Subtest: 看板展示命令由真实 argv 生成：sessionId 为空时不伪造 --resume
+    ok 5 - 看板展示命令由真实 argv 生成：sessionId 为空时不伪造 --resume
+      ---
+      duration_ms: 0.241125
+      type: 'test'
+      ...
+    # Subtest: 进程超时杀整个进程组：忽略 SIGTERM 的孙子进程也会被 SIGKILL 清理
+    ok 6 - 进程超时杀整个进程组：忽略 SIGTERM 的孙子进程也会被 SIGKILL 清理
+      ---
+      duration_ms: 3533.291708
+      type: 'test'
+      ...
+    1..6
+ok 4 - stability boundaries: prompt guard, body cutoff, process-tree reap, task archival
+  ---
+  duration_ms: 3748.007791
+  type: 'test'
+  ...
+# Subtest: state.json 只保留最近 50 条完结任务，活跃任务不受影响
+ok 5 - state.json 只保留最近 50 条完结任务，活跃任务不受影响
+  ---
+  duration_ms: 3.584292
+  type: 'test'
+  ...
+# Subtest: state gates and assignment accounting
+    # Subtest: init-project 持久化 --test-cmd 到项目状态与 BRIEF
+    ok 1 - init-project 持久化 --test-cmd 到项目状态与 BRIEF
+      ---
+      duration_ms: 312.53275
+      type: 'test'
+      ...
+    # Subtest: 未跑 cross-review 直接 verdict passed 返回 409，force:true 放行 200
+    ok 2 - 未跑 cross-review 直接 verdict passed 返回 409，force:true 放行 200
+      ---
+      duration_ms: 1919.575416
+      type: 'test'
+      ...
+    # Subtest: 返工重跑会清空旧 crossReview，第 2 轮未重审直接 passed 返回 409
+    ok 3 - 返工重跑会清空旧 crossReview，第 2 轮未重审直接 passed 返回 409
+      ---
+      duration_ms: 2534.868084
+      type: 'test'
+      ...
+    # Subtest: 非可验收状态即使有 crossReview 也拒绝 verdict passed
+    ok 4 - 非可验收状态即使有 crossReview 也拒绝 verdict passed
+      ---
+      duration_ms: 0.399
+      type: 'test'
+      ...
+    # Subtest: CodeBuddy resume 改为注入上一轮摘要与指挥官意见，不再透传失效的 --resume
+    ok 5 - CodeBuddy resume 改为注入上一轮摘要与指挥官意见，不再透传失效的 --resume
+      ---
+      duration_ms: 1068.701542
+      type: 'test'
+      ...
+    # Subtest: 同 task 豆包返工后切混元通过：两 worker 各 +1 且通过率封顶 100%
+    ok 6 - 同 task 豆包返工后切混元通过：两 worker 各 +1 且通过率封顶 100%
+      ---
+      duration_ms: 1725.169
+      type: 'test'
+      ...
+    # Subtest: 前端通过率使用 Math.min(100, ...) 上限兜底
+    ok 7 - 前端通过率使用 Math.min(100, ...) 上限兜底
+      ---
+      duration_ms: 0.330334
+      type: 'test'
+      ...
+    1..7
+ok 6 - state gates and assignment accounting
+  ---
+  duration_ms: 7724.212208
+  type: 'test'
+  ...
+# Subtest: model config lock rejects paid models at startup
+    # Subtest: 豆包配置为非白名单付费模型时拒绝启动
+    ok 1 - 豆包配置为非白名单付费模型时拒绝启动
+      ---
+      duration_ms: 59.365625
+      type: 'test'
+      ...
+    # Subtest: 豆包配置为同前缀付费变体时也拒绝启动（不再按前缀放行）
+    ok 2 - 豆包配置为同前缀付费变体时也拒绝启动（不再按前缀放行）
+      ---
+      duration_ms: 54.786458
+      type: 'test'
+      ...
+    # Subtest: CodeBuddy 未标记免费已验证时拒绝启动
+    ok 3 - CodeBuddy 未标记免费已验证时拒绝启动
+      ---
+      duration_ms: 59.925458
+      type: 'test'
+      ...
+    1..3
+ok 7 - model config lock rejects paid models at startup
+  ---
+  duration_ms: 174.9545
+  type: 'test'
+  ...
+# Subtest: worktree ownership isolation: full audit, parallel merge, read-only protection
+    # Subtest: init-project 生成有效 HEAD 并把 .worktrees/ 加入 .gitignore
+    ok 1 - init-project 生成有效 HEAD 并把 .worktrees/ 加入 .gitignore
+      ---
+      duration_ms: 19.882166
+      type: 'test'
+      ...
+    # Subtest: 已有 HEAD 且 .teamwork 被 gitignore 时基线不报错也不跟踪 .teamwork
+    ok 2 - 已有 HEAD 且 .teamwork 被 gitignore 时基线不报错也不跟踪 .teamwork
+      ---
+      duration_ms: 461.695292
+      type: 'test'
+      ...
+    # Subtest: 防删除漏报：越权删除根文件会被审计，主工作区原文件仍在
+    ok 3 - 防删除漏报：越权删除根文件会被审计，主工作区原文件仍在
+      ---
+      duration_ms: 1216.030375
+      type: 'test'
+      ...
+    # Subtest: 真并发：两个 worktree 同时写不同文件，双方合规且都合入
+    ok 4 - 真并发：两个 worktree 同时写不同文件，双方合规且都合入
+      ---
+      duration_ms: 2175.856916
+      type: 'test'
+      ...
+    # Subtest: 只读物理防污染：cross-review 的改动只记入 accidental_edits，主工作区不变
+    ok 5 - 只读物理防污染：cross-review 的改动只记入 accidental_edits，主工作区不变
+      ---
+      duration_ms: 1333.635542
+      type: 'test'
+      ...
+    # Subtest: 强制声明文件锁：缺省 400，显式 unscoped 才放行
+    ok 6 - 强制声明文件锁：缺省 400，显式 unscoped 才放行
+      ---
+      duration_ms: 680.556417
+      type: 'test'
+      ...
+    # Subtest: 重命名审计：旧路径与新路径都进入 touched_files，越界新路径被拦下
+    ok 7 - 重命名审计：旧路径与新路径都进入 touched_files，越界新路径被拦下
+      ---
+      duration_ms: 428.618416
+      type: 'test'
+      ...
+    # Subtest: worker 自行 git commit 越权文件后仍审计拦截，主工作区无污染
+    ok 8 - worker 自行 git commit 越权文件后仍审计拦截，主工作区无污染
+      ---
+      duration_ms: 503.423083
+      type: 'test'
+      ...
+    # Subtest: worker 自行 git commit 合规文件且工作区干净时仍能正确合并
+    ok 9 - worker 自行 git commit 合规文件且工作区干净时仍能正确合并
+      ---
+      duration_ms: 658.51225
+      type: 'test'
+      ...
+    # Subtest: 合并冲突：后合入的 worktree 回滚，任务标记 merge_conflict 且主工作区无损
+    ok 10 - 合并冲突：后合入的 worktree 回滚，任务标记 merge_conflict 且主工作区无损
+      ---
+      duration_ms: 1659.835666
+      type: 'test'
+      ...
+    # Subtest: Codex 救援复用 worktree 审计，不再硬编码空违规
+    ok 11 - Codex 救援复用 worktree 审计，不再硬编码空违规
+      ---
+      duration_ms: 2042.335542
+      type: 'test'
+      ...
+    # Subtest: 无全局 git 身份时基线提交用 -c 兜底
+    ok 12 - 无全局 git 身份时基线提交用 -c 兜底
+      ---
+      duration_ms: 413.798084
+      type: 'test'
+      ...
+    1..12
+ok 8 - worktree ownership isolation: full audit, parallel merge, read-only protection
+  ---
+  duration_ms: 12092.87175
+  type: 'test'
+  ...
+1..8
+# tests 61
+# suites 0
+# pass 61
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 12167.103542

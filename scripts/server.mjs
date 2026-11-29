@@ -62,12 +62,10 @@ const MODELS_FILE = process.env.TEAMWORK_FREE_MODELS_FILE
 // otherwise a bad config could whitelist its own paid model.
 const FREE_MODEL_RULES = {
   doubao: {
-    ids: ['person-deepseek-v4-1-flash-261017'],
-    prefixes: ['person-deepseek']
+    ids: ['person-deepseek-v4-1-flash-261017']
   },
   codebuddy: {
-    ids: ['hy4flash-free'],
-    prefixes: ['hy4']
+    ids: ['hy4flash-free']
   }
 };
 
@@ -97,8 +95,7 @@ function loadModels(file) {
         throw new Error(`${key} 未标记 free_tier_verified: true，拒绝启动`);
       }
       const rule = FREE_MODEL_RULES[key];
-      const allowed = rule.ids.includes(model.id) || rule.prefixes.some((prefix) => model.id.startsWith(prefix));
-      if (!allowed) {
+      if (!rule.ids.includes(model.id)) {
         throw new Error(`${key} 模型 ${model.id} 不在内置免费白名单，疑似付费档，拒绝启动`);
       }
     }
@@ -307,7 +304,9 @@ function readJsonBody(req) {
       try {
         resolve(JSON.parse(raw));
       } catch (err) {
-        reject(new Error(`Invalid JSON: ${err.message}`));
+        const invalid = new Error(`Invalid JSON: ${err.message}`);
+        invalid.statusCode = 400;
+        reject(invalid);
       }
     });
     req.on('error', (err) => fail(err));
@@ -440,7 +439,24 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 409, { error: `${worker} 当前正在执行另一个任务，请等待其完成或派发给另一位免费 AI` });
     }
 
-    const projectDir = body.project_dir || state.activeProject?.dir;
+    let projectDir;
+    if (Object.prototype.hasOwnProperty.call(body, 'project_dir')) {
+      const candidate = String(body.project_dir ?? '').trim();
+      if (!candidate) {
+        return sendJson(res, 400, { error: 'project_dir 不能为空' });
+      }
+      const boundary = evaluateProjectDir(candidate, {
+        projectsRoot: PROJECTS_ROOT,
+        extraRoots: allowedRoots.accepted,
+        homeDir: os.homedir()
+      });
+      if (!boundary.ok) {
+        return sendJson(res, 400, { error: `project_dir 校验未通过：${boundary.error}` });
+      }
+      projectDir = boundary.dir;
+    } else {
+      projectDir = state.activeProject?.dir;
+    }
     if (!projectDir || !fs.existsSync(projectDir)) {
       return sendJson(res, 400, { error: '项目隔离目录不存在，请先调用 init-project 初始化 ~/teamwork_projects/<name>' });
     }
@@ -501,6 +517,9 @@ async function handleApi(req, res, urlObj) {
       state.tasks.unshift(task);
       recordTaskAssignment(state, task, worker, { isNewTask: true });
     } else {
+      // A reused task_id starts a new round: the previous round's review must
+      // never authorize this round's `verdict passed`.
+      task.crossReview = null;
       task.status = 'running';
       task.updatedAt = new Date().toISOString();
       if (allowFiles.length > 0) task.allowFiles = allowFiles;
@@ -517,7 +536,18 @@ async function handleApi(req, res, urlObj) {
       ? `\n\n【Teamwork 文件独占锁】你仅被授权创建、修改或删除以下路径：${task.allowFiles.join(', ')}。严禁触碰任何其他文件，也不要运行破坏性命令！`
       : `\n\n【Teamwork 无锁模式】本任务已显式声明 unscoped，仍请只改与任务相关的文件，保持工作区整洁。`;
 
-    const fullPrompt = `${prompt}${ownershipInstruction}`;
+    const previousAttempt = task.attempts[task.attempts.length - 1];
+    const codebuddyResumeContext =
+      worker === 'codebuddy' && resume && previousAttempt
+        ? [
+            `\n\n【CodeBuddy 返工上下文】`,
+            `- 上一轮输出摘要：${String(previousAttempt.summary || '(无摘要)').trim().slice(0, 4000)}`,
+            `- 指挥官返工意见：${String(task.commanderNotes || '(无)').trim().slice(0, 2000)}`,
+            `- 本次必须针对上述问题完成修正，不要重复上一轮的失败路径。`
+          ].join('\n')
+        : '';
+
+    const fullPrompt = `${prompt}${ownershipInstruction}${codebuddyResumeContext}`;
     const attemptNo = task.attempts.length + 1;
 
     setWorkerBusy(worker, 'running', {
@@ -548,18 +578,23 @@ async function handleApi(req, res, urlObj) {
               projectDir: workspace.path,
               prompt: fullPrompt,
               sessionId: prevSessionId,
-              resume: resume && Boolean(prevSessionId),
+              // CodeBuddy stores conversations under a cwd-derived path; its
+              // --resume cannot find a session once the old worktree is gone.
+              // Keep the CLI non-resuming and inject context into the prompt.
+              resume: false,
               readOnly,
               allowedTools: body.allowed_tools || 'Read,Write,Edit,Glob,Grep'
             });
 
-      // Full audit: added / modified / deleted / renamed paths (both halves of a rename).
-      const audit = inspectWorktreeChanges(workspace.path);
+      // Full audit from the worktree's base commit: covers both uncommitted
+      // edits and files the worker committed by itself inside the worktree.
+      const audit = inspectWorktreeChanges(workspace.path, { baseCommit: workspace.baseCommit });
       const touchedFiles = audit.paths;
       const violations = checkOwnershipViolations(touchedFiles, task.allowFiles, { readOnly, unscoped });
 
+      const headAdvanced = audit.head !== workspace.baseCommit;
       let mergeInfo = { attempted: false, merged: false, conflict: false, commit: null, error: '' };
-      if (!readOnly && violations.length === 0 && touchedFiles.length > 0) {
+      if (!readOnly && violations.length === 0 && (touchedFiles.length > 0 || headAdvanced)) {
         const commitResult = commitWorktreeChanges(
           workspace.path,
           `tf: ${task.id} attempt ${attemptNo} (${worker})`
@@ -724,7 +759,7 @@ async function handleApi(req, res, urlObj) {
               readOnly: true
             });
 
-      const audit = inspectWorktreeChanges(workspace.path);
+      const audit = inspectWorktreeChanges(workspace.path, { baseCommit: workspace.baseCommit });
       const accidentalEdits = audit.paths;
 
       recordWorkerRunMetrics(state, reviewer, {
@@ -792,7 +827,7 @@ async function handleApi(req, res, urlObj) {
     if (outcome === 'passed') {
       const gate = evaluateVerdictGate(task, { force: Boolean(body.force) });
       if (!gate.ok) {
-        return sendJson(res, gate.status, { error: gate.error, code: 'CROSS_REVIEW_REQUIRED' });
+        return sendJson(res, gate.status, { error: gate.error, code: gate.code || 'CROSS_REVIEW_REQUIRED' });
       }
       const wasAlreadyPassed = task.status === 'passed' || task.status === 'escalated_passed';
       task.status = creditWorker === 'codex' ? 'escalated_passed' : 'passed';
@@ -882,6 +917,8 @@ async function handleApi(req, res, urlObj) {
     }
 
     recordTaskAssignment(state, task, 'codex');
+    // A Codex rescue is a fresh round; old cross-review must not gate-bypass it.
+    task.crossReview = null;
     task.status = 'codex_rescuing';
     saveState();
 
@@ -916,12 +953,13 @@ async function handleApi(req, res, urlObj) {
         prompt: rescuePrompt
       });
 
-      const audit = inspectWorktreeChanges(workspace.path);
+      const audit = inspectWorktreeChanges(workspace.path, { baseCommit: workspace.baseCommit });
       const touchedFiles = audit.paths;
       const violations = checkOwnershipViolations(touchedFiles, task.allowFiles, { readOnly: false, unscoped });
 
+      const headAdvanced = audit.head !== workspace.baseCommit;
       let mergeInfo = { attempted: false, merged: false, conflict: false, commit: null, error: '' };
-      if (violations.length === 0 && touchedFiles.length > 0) {
+      if (violations.length === 0 && (touchedFiles.length > 0 || headAdvanced)) {
         const commitResult = commitWorktreeChanges(
           workspace.path,
           `tf: ${task.id} attempt ${attemptNo} (codex)`

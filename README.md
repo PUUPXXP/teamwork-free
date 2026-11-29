@@ -76,7 +76,7 @@ flowchart TD
     P2 -->|"编码 / 单测"| DB["豆包 CLI<br/>DeepSeek V4.1 Flash<br/>--allow-files src/,tests/"]
     P2 -->|"文档 / 探路 / 脚手架"| CB["CodeBuddy CLI<br/>混元 4 Flash Free<br/>--tools Read,Glob,Grep"]
 
-    DB --> CR["Cross-Review<br/>物理只读交叉初审"]
+    DB --> CR["Cross-Review<br/>只读交叉初审（分级）"]
     CB --> CR
     CR -->|"另一位免费 AI 挑刺"| VER["指挥官终审<br/>真实测试 + verdict"]
 
@@ -171,7 +171,7 @@ node "$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs" status
 | `status` | 查看看板地址、当前项目、CLI 安装情况与最近任务（别名 `up`） | 无 |
 | `init-project` | 初始化独立工作区（宿主 git 仓库）、`.teamwork/` 与一次 `tf: baseline` 基线提交（无变更时 `--allow-empty`，无全局 git 身份时用 `-c user.name/user.email` 兜底） | `--name <slug>` `--goal "<目标>"` `--acceptance "<验收标准>"` `[--integrity <mode>]`（默认 `development`） `[--test-cmd "npm test"]` `[--dir <目录>]` |
 | `run` | 在独立 worktree 中派单给豆包或 CodeBuddy，任务结束后全量审计并合规合并 | `--worker doubao\|codebuddy` `--role coding\|docs\|explore` `--allow-files "a/,b.md"`（非只读任务必填；`--unscoped` 可显式关闭文件锁，风险自负） `--title "<标题>"`（默认「未命名模块任务」） `[--brief "<简介>"]`（缺省沿用 `--title`） `[--effort high\|medium]` `[--task-id <id>]` `[--resume]` `[--read-only]` `[--allowed-tools "Read,Glob,Grep"]` `[--project-dir <目录>]` `--prompt "<指令>"`（必填非空字符串）；豆包 `coding` 角色默认 `--effort high`，其余默认 `medium` |
-| `cross-review` | 让另一位免费 AI 以物理只读模式交叉初审 | `--task-id <id>` `[--criteria "<额外检查点>"]` |
+| `cross-review` | 独立只读初审：CodeBuddy 走 CLI 工具白名单物理只读，豆包走提示词约束 + 一次性 worktree 销毁 | `--task-id <id>` `[--criteria "<额外检查点>"]` |
 | `verdict` | 指挥官终审：通过或打回返工（打回自动累加 strikes）；`passed` 前必须有 `cross-review` 记录，否则 `409` | `--task-id <id>` `--outcome passed\|rework` `[--notes "<评语/报错摘要>"]` `[--force]`（显式跳过初审门禁，仅限确知风险时） |
 | `escalate-codex` | 两振未过时升级 Codex CLI 攻坚兜底 | `--task-id <id>` `[--prompt "<补充要求>"]` `[--force]`（未满两振时强行拉起 Codex） |
 

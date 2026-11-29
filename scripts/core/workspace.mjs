@@ -3,10 +3,11 @@
  *
  * Every worker run gets its own worktree + throwaway branch based on the main
  * workspace HEAD, so two CLI workers can truly run in parallel without touching
- * each other's files. Changes are audited from `git status --porcelain -uall`
- * (adds / modifies / deletes / renames), committed inside the worktree and only
- * merged back (`--no-ff`) under a per-project in-memory mutex when the audit is
- * clean. Read-only reviews are never merged and the worktree is destroyed.
+ * each other's files. Changes are audited from the task's base commit (staged
+ * snapshot diff), so both uncommitted edits and worker self-commits are seen;
+ * they are committed inside the worktree and only merged back (`--no-ff`) under
+ * a per-project in-memory mutex when the audit is clean. Read-only reviews are
+ * never merged and the worktree is destroyed.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -124,6 +125,10 @@ export function ensureRepoBaseline(projectDir, { message = 'tf: baseline' } = {}
     git(['init', '-q'], { cwd: projectDir });
   }
 
+  // Clean stale worktree metadata left behind by an abnormal crash. This is
+  // best-effort: a repository with no registered worktrees simply no-ops.
+  execGit(['worktree', 'prune'], { cwd: projectDir, allowFailure: true });
+
   ensureWorktreesIgnored(projectDir);
 
   if (!hasHead(projectDir)) {
@@ -229,16 +234,59 @@ export function parsePorcelainZ(raw) {
   return entries;
 }
 
-/** Full change audit of a worktree: every new, modified, deleted and renamed path. */
-export function inspectWorktreeChanges(worktreePath) {
-  const raw = execGit(['status', '--porcelain', '-uall', '-z'], { cwd: worktreePath }) || '';
-  const entries = parsePorcelainZ(raw);
+/**
+ * Parse `git diff --cached --name-status -z` records.
+ * Format: `<status>\0<path>\0` or `<R|C><score>\0<old>\0<new>\0`.
+ */
+export function parseNameStatusZ(raw) {
+  const tokens = String(raw || '').split('\0');
+  const entries = [];
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i++];
+    if (!status) continue;
+    const kind = status[0];
+    if (kind === 'R' || kind === 'C') {
+      const oldPath = tokens[i++] || '';
+      const newPath = tokens[i++] || '';
+      entries.push({ status, path: newPath, oldPath, kind: 'rename' });
+    } else {
+      const changedPath = tokens[i++] || '';
+      entries.push({ status, path: changedPath, oldPath: null, kind: 'change' });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Full worktree change audit from the task's base commit.
+ *
+ * `git add -A` first snapshots both untracked files and current index content;
+ * then `git diff --cached --name-status -z <baseCommit>` compares that snapshot
+ * against the base commit. This catches:
+ * - uncommitted additions/modifications/deletions/renames, and
+ * - changes the worker committed by itself inside the worktree.
+ *
+ * Callers must pass `workspace.baseCommit`; otherwise a self-commit would
+ * disappear from `git status` and be silently dropped from the audit.
+ */
+export function inspectWorktreeChanges(worktreePath, { baseCommit = 'HEAD' } = {}) {
+  git(['add', '-A'], { cwd: worktreePath });
+  const raw = execGit(['diff', '--cached', '--name-status', '-z', baseCommit], {
+    cwd: worktreePath
+  }) || '';
+  const entries = parseNameStatusZ(raw);
   const paths = [];
   for (const entry of entries) {
-    if (entry.path && !paths.includes(entry.path)) paths.push(entry.path);
     if (entry.oldPath && !paths.includes(entry.oldPath)) paths.push(entry.oldPath);
+    if (entry.path && !paths.includes(entry.path)) paths.push(entry.path);
   }
-  return { entries, paths, clean: paths.length === 0 };
+  return {
+    entries,
+    paths,
+    clean: paths.length === 0,
+    head: revParse(worktreePath, 'HEAD', { allowFailure: true }) || '',
+    baseCommit
+  };
 }
 
 /** Commit every change inside the worktree; no-op when nothing changed. */

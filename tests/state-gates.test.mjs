@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evaluateVerdictGate } from '../scripts/core/state.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -57,7 +58,13 @@ for (let i = 0; i < ops.length; i++) {
   }
 }
 
-const say = String(spec.say || 'mock done');
+const say = String(
+  spec.echoPrompt
+    ? (path.basename(process.argv[1] || '') === 'doubao'
+        ? args[args.indexOf('-p') + 1]
+        : args[args.length - 1]) || ''
+    : spec.say || 'mock done'
+);
 const name = path.basename(process.argv[1] || '');
 if (name === 'doubao') {
   console.log(JSON.stringify({ type: 'stream_event', event: { delta: { type: 'text_delta', text: say } } }));
@@ -270,6 +277,137 @@ test('state gates and assignment accounting', async (t) => {
       assert.equal(forced.body.status, 'passed');
     });
 
+    await t.test('返工重跑会清空旧 crossReview，第 2 轮未重审直接 passed 返回 409', async () => {
+      const firstRun = await postJson(
+        '/api/tasks/run',
+        {
+          task_id: 'tf_stale_review',
+          worker: 'doubao',
+          title: 'stale review gate',
+          role: 'coding',
+          project_dir: projectDir,
+          allow_files: 'src/',
+          prompt: mockPrompt({
+            ops: [{ op: 'write', path: 'src/stale-review-1.txt', content: 'round 1\n' }],
+            say: 'round 1 done'
+          })
+        },
+        token
+      );
+      assert.equal(firstRun.status, 200, JSON.stringify(firstRun.body));
+
+      const review = await postJson(
+        '/api/tasks/cross-review',
+        { task_id: 'tf_stale_review', extra_criteria: mockPrompt({ say: 'VERDICT: PASS\nround 1 review' }) },
+        token
+      );
+      assert.equal(review.status, 200, JSON.stringify(review.body));
+      assert.equal(review.body.cross_passed, true);
+
+      const rework = await postJson(
+        '/api/tasks/verdict',
+        { task_id: 'tf_stale_review', outcome: 'rework', notes: 'round 1 needs rework' },
+        token
+      );
+      assert.equal(rework.status, 200, JSON.stringify(rework.body));
+      assert.equal(rework.body.status, 'rework_needed');
+
+      const secondRun = await postJson(
+        '/api/tasks/run',
+        {
+          task_id: 'tf_stale_review',
+          worker: 'doubao',
+          title: 'stale review gate',
+          role: 'coding',
+          project_dir: projectDir,
+          allow_files: 'src/',
+          prompt: mockPrompt({
+            ops: [{ op: 'write', path: 'src/stale-review-2.txt', content: 'round 2\n' }],
+            say: 'round 2 done'
+          })
+        },
+        token
+      );
+      assert.equal(secondRun.status, 200, JSON.stringify(secondRun.body));
+
+      const taskAfter = (await getState()).tasks.find((item) => item.id === 'tf_stale_review');
+      assert.equal(taskAfter.crossReview, null, '新一轮开始必须清空上一轮 crossReview');
+
+      const blocked = await postJson(
+        '/api/tasks/verdict',
+        { task_id: 'tf_stale_review', outcome: 'passed', notes: 'does not have round 2 review' },
+        token
+      );
+      assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+      assert.equal(blocked.body.code, 'CROSS_REVIEW_REQUIRED');
+      assert.match(blocked.body.error, /cross-review/i);
+    });
+
+    await t.test('非可验收状态即使有 crossReview 也拒绝 verdict passed', () => {
+      for (const status of ['ownership_warning', 'merge_conflict', 'error', 'running', 'codex_rescuing']) {
+        const gate = evaluateVerdictGate(
+          { status, crossReview: { passed: true, report: 'VERDICT: PASS' } },
+          { force: false }
+        );
+        assert.equal(gate.ok, false, `${status} 不应通过终审门禁`);
+        assert.equal(gate.status, 409, `${status} 应返回 409`);
+        assert.equal(gate.code, 'STATE_GATE_BLOCKED');
+        assert.match(gate.error, new RegExp(status), `错误信息必须明确说明 ${status}`);
+      }
+
+      const forced = evaluateVerdictGate(
+        { status: 'ownership_warning', crossReview: { passed: true } },
+        { force: true }
+      );
+      assert.equal(forced.ok, true, 'force 仍应显式放行');
+    });
+
+    await t.test('CodeBuddy resume 改为注入上一轮摘要与指挥官意见，不再透传失效的 --resume', async () => {
+      const firstRun = await postJson(
+        '/api/tasks/run',
+        {
+          task_id: 'tf_cb_resume',
+          worker: 'codebuddy',
+          title: 'codebuddy resume context',
+          role: 'docs',
+          project_dir: projectDir,
+          allow_files: 'docs/',
+          prompt: mockPrompt({
+            ops: [{ op: 'write', path: 'docs/resume-round-1.md', content: 'round 1\n' }],
+            say: 'ROUND1_OUTPUT_SUMMARY'
+          })
+        },
+        token
+      );
+      assert.equal(firstRun.status, 200, JSON.stringify(firstRun.body));
+
+      const rework = await postJson(
+        '/api/tasks/verdict',
+        { task_id: 'tf_cb_resume', outcome: 'rework', notes: 'FIX_THE_CONTEXT' },
+        token
+      );
+      assert.equal(rework.status, 200, JSON.stringify(rework.body));
+
+      const secondRun = await postJson(
+        '/api/tasks/run',
+        {
+          task_id: 'tf_cb_resume',
+          worker: 'codebuddy',
+          title: 'codebuddy resume context',
+          role: 'docs',
+          project_dir: projectDir,
+          allow_files: 'docs/',
+          resume: true,
+          prompt: mockPrompt({ echoPrompt: true })
+        },
+        token
+      );
+      assert.equal(secondRun.status, 200, JSON.stringify(secondRun.body));
+      assert.match(secondRun.body.output, /【CodeBuddy 返工上下文】/);
+      assert.match(secondRun.body.output, /ROUND1_OUTPUT_SUMMARY/);
+      assert.match(secondRun.body.output, /FIX_THE_CONTEXT/);
+    });
+
     await t.test('同 task 豆包返工后切混元通过：两 worker 各 +1 且通过率封顶 100%', async () => {
       const before = (await getState()).workers;
       const doubaoBefore = before.doubao.tasks_assigned;
@@ -396,6 +534,13 @@ test('model config lock rejects paid models at startup', async (t) => {
   await t.test('豆包配置为非白名单付费模型时拒绝启动', () => {
     runInvalid((config) => {
       config.models.doubao.id = 'paid-pro-deepseek-v9';
+      config.models.doubao.free_tier_verified = true;
+    }, /内置免费白名单/);
+  });
+
+  await t.test('豆包配置为同前缀付费变体时也拒绝启动（不再按前缀放行）', () => {
+    runInvalid((config) => {
+      config.models.doubao.id = 'person-deepseek-v4-1-flash-261017-pro';
       config.models.doubao.free_tier_verified = true;
     }, /内置免费白名单/);
   });

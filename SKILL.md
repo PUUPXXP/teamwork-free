@@ -80,7 +80,7 @@ node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs run \
 ```
 
 #### Step B：开启免费交叉初审（Cross-Review）
-每个任务完成后，在指挥官耗费算力精审前，先让**另一位免费 AI** 以物理只读模式交叉挑刺（豆包产物由混元审，混元产物由豆包审）：
+每个任务完成后，在指挥官耗费算力精审前，先让**另一位免费 AI** 交叉挑刺：CodeBuddy 审查员使用 `--tools Read,Glob,Grep` 的 CLI 物理只读白名单；豆包审查员使用提示词只读约束，并依赖一次性独立工作区在审查后立即销毁，不提供 CLI 级物理只读。
 ```bash
 node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs cross-review \
   --task-id "<task_id>" \

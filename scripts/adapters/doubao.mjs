@@ -57,6 +57,22 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
     let toolTokensText = '';
     let finalResultText = '';
     let usage = null;
+    let errorMsg = '';
+
+    const describeError = (obj) => {
+      if (typeof obj?.error === 'string') return obj.error;
+      if (obj?.error && typeof obj.error === 'object') return obj.error.message || JSON.stringify(obj.error);
+      if (Array.isArray(obj?.errors) && obj.errors.length) return String(obj.errors[0]);
+      if (obj?.message && typeof obj.message === 'string') return obj.message;
+      if (obj?.result !== undefined) {
+        try {
+          return JSON.stringify(obj.result).slice(0, 500);
+        } catch {
+          // fall through
+        }
+      }
+      return '豆包 CLI 执行返回错误';
+    };
 
     const handleLine = (raw) => {
       const line = raw.trim();
@@ -68,6 +84,11 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
       try {
         const obj = JSON.parse(line);
         if (obj.session_id) capturedSessionId = obj.session_id;
+        if (obj.type === 'error') {
+          errorMsg = describeError(obj);
+          onTerm('err', `\n[错误] ${errorMsg}\n`);
+          return;
+        }
         if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
           for (const block of obj.message.content) {
             if (block.type === 'tool_use') {
@@ -94,7 +115,8 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
           if (obj.result?.content) finalResultText = obj.result.content;
           usage = obj.result?.usage || obj.usage || usage;
           if (obj.is_error) {
-            onTerm('err', `\n[错误] ${JSON.stringify(obj.result || obj)}\n`);
+            errorMsg = describeError(obj);
+            onTerm('err', `\n[错误] ${errorMsg}\n`);
           }
         }
       } catch {
@@ -118,6 +140,10 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
     }
 
     const durationMs = proc.durationMs;
+    if (errorMsg) {
+      onTerm('err', `\n[错误] ${errorMsg}\n`);
+      throw new Error(errorMsg);
+    }
     const content = (finalResultText || streamedText).trim();
     if (proc.code !== 0 && !content) {
       const msg = (proc.stderr || `exit code ${proc.code}`).trim().slice(0, 300);

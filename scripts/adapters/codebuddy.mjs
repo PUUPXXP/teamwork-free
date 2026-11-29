@@ -55,6 +55,17 @@ export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens 
       try {
         const obj = JSON.parse(line);
         if (obj.session_id) capturedSessionId = obj.session_id;
+        if (obj.type === 'error') {
+          const detail = obj.error;
+          errorMsg =
+            typeof detail === 'string'
+              ? detail
+              : detail && typeof detail === 'object'
+              ? detail.message || JSON.stringify(detail)
+              : (Array.isArray(obj.errors) && obj.errors[0]) || obj.message || 'CodeBuddy 执行返回错误';
+          onTerm('err', `\n[错误] ${errorMsg}\n`);
+          return;
+        }
         if (obj.type === 'stream_event') {
           const delta = obj.event?.delta;
           if (delta?.type === 'thinking_delta' && delta.thinking) {
