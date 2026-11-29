@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "models": {
+    "doubao": {
+      "id": "person-deepseek-v4-1-flash-261017",
+      "displayName": "DeepSeek V4.1 Flash",
+      "vendor": "豆包 CLI (免费锁死)",
+      "bin": "doubao",
+      "tier": "free",
+      "free_tier_verified": true
+    },
+    "codebuddy": {
+      "id": "hy4flash-free",
+      "displayName": "混元 4 Flash Free",
+      "vendor": "CodeBuddy CLI (免费锁死)",
+      "bin": "codebuddy",
+      "tier": "free",
+      "free_tier_verified": true
+    },
+    "codex": {
+      "id": "codex-default",
+      "displayName": "Codex 攻坚救援",
+      "vendor": "Codex CLI (两振升级兜底)",
+      "bin": "codex",
+      "tier": "paid-rescue",
+      "free_tier_verified": false
+    }
+  }
+}

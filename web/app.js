@@ -241,7 +241,7 @@ import { buildEmptyFeed, buildFileChips, buildTaskFeedRow } from './render.mjs';
       const ws = snap.workers?.[w] || {};
       const assigned = ws.tasks_assigned || 0;
       const passed = ws.tasks_passed || 0;
-      const pct = assigned > 0 ? Math.round((passed / assigned) * 100) : 0;
+      const pct = assigned > 0 ? Math.min(100, Math.round((passed / assigned) * 100)) : 0;
       const dash = assigned > 0 ? (pct / 100) * CIRCUMFERENCE : 0;
       el(`donut-${w}`).setAttribute('stroke-dasharray', `${dash.toFixed(1)} ${CIRCUMFERENCE.toFixed(1)}`);
       el(`rate-${w}`).textContent = assigned > 0 ? `${pct}%` : '—';

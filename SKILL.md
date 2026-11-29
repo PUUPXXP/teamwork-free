@@ -14,9 +14,11 @@ description: >-
 
 `teamwork-free` 复刻官方 `/teamwork` 的两阶段多智能体工程工作流，采用 **Antigravity 担任总指挥官与终审官**，调度本机两大零成本 CLI（豆包 `DeepSeek V4.1 Flash` + CodeBuddy `混元 4 Flash Free`）协同开发、交叉初审，并在独立可视化作战台 `http://127.0.0.1:8799` 实时呈现双 CLI 终端流与图表统计。
 
-## 1. 团队角色与硬编码免费红线
+## 1. 团队角色与免费模型红线
 
-| 角色 | 执行主体 | 硬编码锁定模型 | 核心职责与权限边界 |
+> 模型 ID 统一维护在 `scripts/config/models.json`；服务启动时会用**源码内置的免费白名单**硬校验豆包与 CodeBuddy：必须 `free_tier_verified: true` 且命中免费 ID/前缀，否则打印「模型配置校验失败」并拒绝启动。
+
+| 角色 | 执行主体 | 锁定模型（外置配置） | 核心职责与权限边界 |
 | :--- | :--- | :--- | :--- |
 | **总指挥官 & 终审官** | 当前主智能体 (Antigravity) | 当前会话主模型 | 阶段一需求访谈、拆解里程碑、分配独占文件锁、执行真实测试与终审验收 |
 | **主力研发工程师** | 豆包 CLI (`doubao`) | `person-deepseek-v4-1-flash-261017` | 核心业务逻辑、算法、后端模块、单元测试（默认 `--effort high`） |
@@ -38,8 +40,10 @@ description: >-
 node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs init-project \
   --name "<project-slug>" \
   --goal "<项目核心目标>" \
-  --acceptance "<可测试的验收标准>"
+  --acceptance "<可测试的验收标准>" \
+  --test-cmd "npm test"
 ```
+`--test-cmd` 会持久化到项目状态与 `.teamwork/BRIEF.md`，终审时直接复用同一条命令，避免验收口径漂移。
 
 ### Phase 2：文件独占派单 → 免费交叉初审 → 指挥官终审
 
@@ -90,7 +94,8 @@ node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs verdict \
   --outcome rework \
   --notes "<精简报错与修复要求>"
 ```
-- **第 1 ~ 2 次返工**：使用同一 `--task-id` 重新调用 `tf.mjs run`（同模型传 `--resume` 原会话低成本修复，或切换另一位免费 `--worker` 异构重试）。
+- **终审硬门禁**：`--outcome passed` 前必须已经执行过 `cross-review`（任务上存在 `crossReview` 记录），否则服务端返回 `409`。确需跳过时必须显式追加 `--force`，并在 `--notes` 里写明跳过原因。
+- **第 1 ~ 2 次返工**：使用同一 `--task-id` 重新调用 `tf.mjs run`（同模型传 `--resume` 原会话低成本修复，或切换另一位免费 `--worker` 异构重试）。统计按 worker 口径记账：新任务与异构换 worker 各 +1 次 `tasks_assigned`，同 worker 返工不重复叠加。
 - **两振未过（`needs_codex_rescue: true`）**：当两个免费模型两次返工仍未通过时，调用 Codex CLI 攻坚兜底：
   ```bash
   node ~/.gemini/config/skills/teamwork-free/scripts/tf.mjs escalate-codex \

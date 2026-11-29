@@ -301,6 +301,30 @@ export function disposeWorktree({ projectDir, worktreePath, branch }) {
 }
 
 /**
+ * Compare an audit's touched paths against `--allow-files`.
+ * - `unscoped` explicitly disables the lock.
+ * - read-only workers may touch nothing.
+ * - a write task without declared files treats every path as a violation.
+ */
+export function checkOwnershipViolations(touchedFiles, allowFiles = [], { readOnly = false, unscoped = false } = {}) {
+  const files = Array.from(new Set(touchedFiles || []));
+  if (unscoped) return [];
+  if (readOnly) return files;
+  const normalizedAllow = (Array.isArray(allowFiles) ? allowFiles : [])
+    .map((file) => String(file).trim().replace(/^\.\//, '').replace(/\\/g, '/'))
+    .filter(Boolean);
+  if (normalizedAllow.includes('*')) return [];
+  if (normalizedAllow.length === 0) return files;
+  return files.filter((file) => {
+    return !normalizedAllow.some((rule) => {
+      if (rule.endsWith('/')) return file.startsWith(rule);
+      if (rule.endsWith('*')) return file.startsWith(rule.slice(0, -1));
+      return file === rule || file.startsWith(`${rule}/`);
+    });
+  });
+}
+
+/**
  * Per-project in-memory mutex: merges into the same main workspace are serialized,
  * while the CLI workers themselves keep running in parallel in their own worktrees.
  */

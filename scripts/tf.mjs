@@ -16,8 +16,10 @@ const SECRET_FILE = process.env.TEAMWORK_FREE_SECRET_FILE
   : path.join(DATA_DIR, 'secret');
 
 let cachedToken = '';
+let explicitToken = '';
 
 function readTokenFromDisk() {
+  if (explicitToken) return explicitToken;
   if (cachedToken) return cachedToken;
   try {
     const raw = fs.readFileSync(SECRET_FILE, 'utf8').trim();
@@ -30,6 +32,7 @@ function readTokenFromDisk() {
 
 /** Read the write token, retrying briefly because the server generates it on boot. */
 async function getWriteToken(timeoutMs = 1500) {
+  if (explicitToken) return explicitToken;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const token = readTokenFromDisk();
@@ -121,6 +124,13 @@ async function postJson(endpoint, body) {
 
 async function main() {
   const { cmd, opts } = parseFlags(process.argv);
+  if (opts.token) {
+    const token = String(opts.token).trim();
+    if (!isWellFormedToken(token)) {
+      throw new Error('--token 必须是 48 位十六进制写令牌（见 data/secret）');
+    }
+    explicitToken = token.toLowerCase();
+  }
   await ensureServer();
 
   if (cmd === 'up' || cmd === 'status') {
@@ -158,6 +168,7 @@ async function main() {
       goal: opts.goal || '',
       acceptance: opts.acceptance || '',
       integrity: opts.integrity || 'development',
+      test_cmd: opts['test-cmd'] || '',
       custom_dir: opts.dir || undefined
     });
     console.log(JSON.stringify({ dashboard_url: BASE_URL, ...data }, null, 2));
@@ -200,7 +211,8 @@ async function main() {
     const data = await postJson('/api/tasks/verdict', {
       task_id: opts['task-id'],
       outcome: opts.outcome,
-      notes: opts.notes || ''
+      notes: opts.notes || '',
+      force: Boolean(opts.force)
     });
     console.log(JSON.stringify(data, null, 2));
     return;
@@ -220,10 +232,10 @@ async function main() {
   console.error(
     `用法:\n` +
       `  node tf.mjs status\n` +
-      `  node tf.mjs init-project --name <slug> --goal "<目标>" [--acceptance "<验收标准>"]\n` +
+      `  node tf.mjs init-project --name <slug> --goal "<目标>" [--acceptance "<验收标准>"] [--test-cmd "npm test"]\n` +
       `  node tf.mjs run --worker doubao|codebuddy --title "<简介>" [--task-id <id>] [--role coding|docs|explore] [--allow-files "a.js,b.md"] [--unscoped] [--effort high] [--resume] --prompt "<指令>"\n` +
       `  node tf.mjs cross-review --task-id <id> [--criteria "<额外检查点>"]\n` +
-      `  node tf.mjs verdict --task-id <id> --outcome passed|rework [--notes "<评语/报错摘要>"]\n` +
+      `  node tf.mjs verdict --task-id <id> --outcome passed|rework [--notes "<评语/报错摘要>"] [--force]\n` +
       `  node tf.mjs escalate-codex --task-id <id> [--prompt "<补充要求>"]\n` +
       `\n注意：非只读 run 必须声明 --allow-files；只有显式 --unscoped 才会放开文件锁校验。`
   );

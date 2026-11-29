@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   TOKEN_HEADER,
@@ -18,6 +17,7 @@ import {
   resolveAllowedRoots
 } from './core/security.mjs';
 import {
+  checkOwnershipViolations,
   commitWorktreeChanges,
   createProjectMutex,
   createTaskWorktree,
@@ -26,6 +26,17 @@ import {
   inspectWorktreeChanges,
   mergeBranch
 } from './core/workspace.mjs';
+import {
+  evaluateVerdictGate,
+  loadState,
+  recordTaskAssignment,
+  recordWorkerRunMetrics,
+  saveStateAtomic
+} from './core/state.mjs';
+import { resolveCliBin } from './core/process.mjs';
+import { createDoubaoAdapter } from './adapters/doubao.mjs';
+import { createCodebuddyAdapter } from './adapters/codebuddy.mjs';
+import { createCodexAdapter } from './adapters/codex.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
@@ -43,40 +54,65 @@ const PROJECTS_ROOT = process.env.TEAMWORK_FREE_PROJECTS_ROOT
 const ALLOWED_ROOTS_RAW = process.env.TEAMWORK_ALLOWED_ROOTS || '';
 const PORT = Number(process.env.TEAMWORK_FREE_PORT || 8799);
 const HOST = '127.0.0.1';
+const MODELS_FILE = process.env.TEAMWORK_FREE_MODELS_FILE
+  ? path.resolve(process.env.TEAMWORK_FREE_MODELS_FILE)
+  : path.join(__dirname, 'config', 'models.json');
 
-const EXTRA_BIN_DIRS = [
-  '/opt/homebrew/bin',
-  '/usr/local/bin',
-  path.join(os.homedir(), '.npm-global', 'bin'),
-  path.join(os.homedir(), '.local', 'bin')
-];
-// Test/advanced hook: lets an operator (or the regression suite) put mock CLIs
-// ahead of the system ones without touching the real doubao/codebuddy/codex.
-const CLI_BIN_OVERRIDE = process.env.TEAMWORK_CLI_BIN_DIR
-  ? path.resolve(process.env.TEAMWORK_CLI_BIN_DIR)
-  : '';
-
-// Hard-locked free models to guarantee zero credit / zero cash cost
-const LOCKED_MODELS = {
+// Built-in free whitelist. It deliberately does NOT come from models.json,
+// otherwise a bad config could whitelist its own paid model.
+const FREE_MODEL_RULES = {
   doubao: {
-    id: 'person-deepseek-v4-1-flash-261017',
-    displayName: 'DeepSeek V4.1 Flash',
-    vendor: '豆包 CLI (免费锁死)',
-    bin: 'doubao'
+    ids: ['person-deepseek-v4-1-flash-261017'],
+    prefixes: ['person-deepseek']
   },
   codebuddy: {
-    id: 'hy4flash-free',
-    displayName: '混元 4 Flash Free',
-    vendor: 'CodeBuddy CLI (免费锁死)',
-    bin: 'codebuddy'
-  },
-  codex: {
-    id: 'codex-default',
-    displayName: 'Codex 攻坚救援',
-    vendor: 'Codex CLI (两振升级兜底)',
-    bin: 'codex'
+    ids: ['hy4flash-free'],
+    prefixes: ['hy4']
   }
 };
+
+function loadModels(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new Error(`无法读取模型配置 ${file}: ${err.message}`);
+  }
+  const models = parsed && parsed.models;
+  if (!models || typeof models !== 'object') {
+    throw new Error('模型配置缺少 models 对象');
+  }
+  for (const key of ['doubao', 'codebuddy', 'codex']) {
+    const model = models[key];
+    if (!model || typeof model !== 'object') {
+      throw new Error(`缺少 ${key} 模型配置`);
+    }
+    for (const field of ['id', 'displayName', 'bin']) {
+      if (typeof model[field] !== 'string' || !model[field].trim()) {
+        throw new Error(`${key}.${field} 必须是非空字符串`);
+      }
+    }
+    if (key === 'doubao' || key === 'codebuddy') {
+      if (model.free_tier_verified !== true) {
+        throw new Error(`${key} 未标记 free_tier_verified: true，拒绝启动`);
+      }
+      const rule = FREE_MODEL_RULES[key];
+      const allowed = rule.ids.includes(model.id) || rule.prefixes.some((prefix) => model.id.startsWith(prefix));
+      if (!allowed) {
+        throw new Error(`${key} 模型 ${model.id} 不在内置免费白名单，疑似付费档，拒绝启动`);
+      }
+    }
+  }
+  return models;
+}
+
+let MODELS;
+try {
+  MODELS = loadModels(MODELS_FILE);
+} catch (err) {
+  console.error(`[Teamwork Free] 模型配置校验失败：${err.message}`);
+  process.exit(1);
+}
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 fs.mkdirSync(PROJECTS_ROOT, { recursive: true });
@@ -89,84 +125,7 @@ const corsPolicy = createCorsPolicy({ port: PORT, originHost: HOST });
 const hostPolicy = createHostPolicy({ port: PORT, host: HOST });
 const allowedRoots = resolveAllowedRoots(ALLOWED_ROOTS_RAW, { homeDir: os.homedir() });
 
-function resolveBin(name) {
-  const dirs = [CLI_BIN_OVERRIDE, ...EXTRA_BIN_DIRS, ...(process.env.PATH || '').split(path.delimiter)].filter(Boolean);
-  const candidates = name === 'codebuddy' ? ['codebuddy', 'cbc'] : [name];
-  for (const c of candidates) {
-    for (const d of dirs) {
-      const full = path.join(d, c);
-      try {
-        fs.accessSync(full, fs.constants.X_OK);
-        return full;
-      } catch {
-        // continue
-      }
-    }
-  }
-  return null;
-}
-
-function estimateTokens(text = '') {
-  if (!text) return 0;
-  let cjk = 0;
-  let other = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
-    else other++;
-  }
-  return Math.max(1, Math.ceil(cjk * 1.1 + other / 3.8));
-}
-
-function createEmptyWorkerStats(workerKey) {
-  return {
-    worker: workerKey,
-    model_id: LOCKED_MODELS[workerKey].id,
-    display_name: LOCKED_MODELS[workerKey].displayName,
-    vendor: LOCKED_MODELS[workerKey].vendor,
-    runs: 0,
-    tasks_assigned: 0,
-    tasks_passed: 0,
-    first_pass_count: 0,
-    rework_count: 0,
-    cross_reviews_done: 0,
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    total_tokens: 0,
-    total_duration_ms: 0,
-    avg_tps: 0,
-    tps_samples: []
-  };
-}
-
-function loadInitialState() {
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-      if (parsed && parsed.workers && parsed.tasks) {
-        for (const k of ['doubao', 'codebuddy', 'codex']) {
-          if (!parsed.workers[k]) parsed.workers[k] = createEmptyWorkerStats(k);
-        }
-        return parsed;
-      }
-    }
-  } catch {
-    // fallback to clean state
-  }
-  return {
-    activeProject: null,
-    projects: [],
-    workers: {
-      doubao: createEmptyWorkerStats('doubao'),
-      codebuddy: createEmptyWorkerStats('codebuddy'),
-      codex: createEmptyWorkerStats('codex')
-    },
-    tasks: [],
-    updatedAt: new Date().toISOString()
-  };
-}
-
-const state = loadInitialState();
+const state = loadState({ stateFile: STATE_FILE, models: MODELS });
 
 // Merges into one main workspace are serialized; CLI workers keep running in
 // parallel inside their own worktrees.
@@ -183,10 +142,7 @@ const MAX_TERM_ITEMS = 240;
 const sseClients = new Set();
 
 function saveState() {
-  state.updatedAt = new Date().toISOString();
-  const tmp = `${STATE_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-  fs.renameSync(tmp, STATE_FILE);
+  saveStateAtomic(STATE_FILE, state);
 }
 
 function broadcast(event, payload) {
@@ -242,11 +198,11 @@ function buildPublicSnapshot() {
   return {
     port: PORT,
     projectsRoot: PROJECTS_ROOT,
-    lockedModels: LOCKED_MODELS,
+    lockedModels: MODELS,
     cliInstalled: {
-      doubao: Boolean(resolveBin('doubao')),
-      codebuddy: Boolean(resolveBin('codebuddy')),
-      codex: Boolean(resolveBin('codex'))
+      doubao: Boolean(resolveCliBin('doubao')),
+      codebuddy: Boolean(resolveCliBin('codebuddy')),
+      codex: Boolean(resolveCliBin('codex'))
     },
     activeProject: state.activeProject,
     projects: state.projects.slice(0, 10),
@@ -257,424 +213,30 @@ function buildPublicSnapshot() {
   };
 }
 
-function checkOwnershipViolations(touchedFiles, allowFiles = [], { readOnly = false, unscoped = false } = {}) {
-  const files = Array.from(new Set(touchedFiles || []));
-  // Explicit `--unscoped` is the only way to turn the file lock off.
-  if (unscoped) return [];
-  // Read-only workers are not allowed to change anything at all.
-  if (readOnly) return files;
-  const normalizedAllow = (Array.isArray(allowFiles) ? allowFiles : [])
-    .map((f) => String(f).trim().replace(/^\.\//, '').replace(/\\/g, '/'))
-    .filter(Boolean);
-  if (normalizedAllow.includes('*')) return [];
-  // No silent pass: a write task without declared files treats every touched
-  // path as a violation. The API rejects this case with 400 before running.
-  if (normalizedAllow.length === 0) return files;
-  return files.filter((file) => {
-    return !normalizedAllow.some((rule) => {
-      if (rule.endsWith('/')) return file.startsWith(rule);
-      if (rule.endsWith('*')) return file.startsWith(rule.slice(0, -1));
-      return file === rule || file.startsWith(`${rule}/`);
-    });
-  });
-}
+// Adapter wiring: adapters own argv/stream parsing, server owns the terminal.
+const executeDoubaoCli = createDoubaoAdapter({
+  model: MODELS.doubao,
+  onTerm: (kind, text) => pushTerm('doubao', kind, text),
+  onLiveTokens: (tokens) => {
+    liveRuntime.doubao.liveTokens = tokens;
+  }
+});
 
-function summarizeToolInput(input) {
-  if (!input || typeof input !== 'object') return '';
-  const target = input.file_path || input.path || input.filePath || input.pattern || input.command || '';
-  if (!target) return '';
-  const str = String(target);
-  return str.length > 72 ? `${str.slice(0, 69)}...` : str;
-}
+const executeCodebuddyCli = createCodebuddyAdapter({
+  model: MODELS.codebuddy,
+  onTerm: (kind, text) => pushTerm('codebuddy', kind, text),
+  onLiveTokens: (tokens) => {
+    liveRuntime.codebuddy.liveTokens = tokens;
+  }
+});
 
-function recordWorkerRunMetrics(workerKey, { promptTokens, completionTokens, durationMs, isCrossReview = false }) {
-  const w = state.workers[workerKey];
-  if (!w) return;
-  w.runs += 1;
-  if (isCrossReview) w.cross_reviews_done += 1;
-  w.prompt_tokens += promptTokens;
-  w.completion_tokens += completionTokens;
-  w.total_tokens += promptTokens + completionTokens;
-  w.total_duration_ms += durationMs;
-  const tps = Number((completionTokens / Math.max(0.2, durationMs / 1000)).toFixed(1));
-  w.tps_samples = [...(w.tps_samples || []).slice(-11), tps];
-  const totalSec = Math.max(0.2, w.total_duration_ms / 1000);
-  w.avg_tps = Number((w.completion_tokens / totalSec).toFixed(1));
-}
-
-function executeDoubaoCli({ projectDir, prompt, effort = 'high', sessionId, resume = false, readOnly = false, timeoutMs = 240000 }) {
-  return new Promise((resolve, reject) => {
-    const bin = resolveBin('doubao');
-    if (!bin) return reject(new Error('未找到 doubao CLI，请检查安装状态'));
-
-    const modelId = LOCKED_MODELS.doubao.id;
-    const permMode = 'always_allow';
-    const args = ['-C', projectDir];
-    if (resume && sessionId) {
-      args.push('--resume', sessionId);
-    }
-    args.push(
-      '--model',
-      modelId,
-      '--effort',
-      effort,
-      '--permission-mode',
-      permMode,
-      '--output-format',
-      'stream-json',
-      '-p',
-      prompt
-    );
-
-    const displayCmd = `$ doubao -C ${projectDir} ${resume && sessionId ? `--resume ${sessionId.slice(0, 10)}… ` : ''}--model ${modelId} --effort ${effort} -p "<任务指令>"`;
-    pushTerm('doubao', 'cmd', `\n${displayCmd}\n`);
-    if (readOnly) {
-      pushTerm('doubao', 'sys', `[沙箱策略] 只读交叉审查模式 · 禁止修改任何文件\n`);
-    }
-
-    const env = {
-      ...process.env,
-      PATH: [...EXTRA_BIN_DIRS, process.env.PATH || ''].join(path.delimiter)
-    };
-
-    const startedAt = Date.now();
-    const child = spawn(bin, args, { cwd: projectDir, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error(`豆包 CLI 执行超时 (${Math.round(timeoutMs / 1000)}s)`));
-    }, timeoutMs);
-
-    let capturedSessionId = sessionId || '';
-    let streamedText = '';
-    let thinkingText = '';
-    let toolTokensText = '';
-    let finalResultText = '';
-    let usage = null;
-    let stderr = '';
-    let lineBuf = '';
-
-    const handleLine = (raw) => {
-      const line = raw.trim();
-      if (!line || line.startsWith('[cli-chat]')) return;
-      if (line.startsWith('·')) {
-        pushTerm('doubao', 'tool', `${line}\n`);
-        return;
-      }
-      try {
-        const obj = JSON.parse(line);
-        if (obj.session_id) capturedSessionId = obj.session_id;
-        if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
-          for (const block of obj.message.content) {
-            if (block.type === 'tool_use') {
-              toolTokensText += JSON.stringify(block.input || {});
-              liveRuntime.doubao.liveTokens = estimateTokens(thinkingText + toolTokensText + streamedText);
-              pushTerm('doubao', 'tool', `⚡ [${block.name}] ${summarizeToolInput(block.input)}\n`);
-            }
-          }
-        } else if (obj.type === 'stream_event') {
-          const delta = obj.event?.delta;
-          if (delta?.type === 'thinking_delta' || typeof delta?.thinking === 'string') {
-            const t = delta.thinking || delta.text || '';
-            if (t) {
-              thinkingText += t;
-              liveRuntime.doubao.liveTokens = estimateTokens(thinkingText + toolTokensText + streamedText);
-              pushTerm('doubao', 'think', t);
-            }
-          } else if (delta?.type === 'text_delta' && delta.text) {
-            streamedText += delta.text;
-            liveRuntime.doubao.liveTokens = estimateTokens(thinkingText + toolTokensText + streamedText);
-            pushTerm('doubao', 'out', delta.text);
-          }
-        } else if (obj.type === 'result') {
-          if (obj.result?.content) finalResultText = obj.result.content;
-          usage = obj.result?.usage || obj.usage || usage;
-          if (obj.is_error) {
-            pushTerm('doubao', 'err', `\n[错误] ${JSON.stringify(obj.result || obj)}\n`);
-          }
-        }
-      } catch {
-        // non-JSON line
-      }
-    };
-
-    child.stdout.on('data', (chunk) => {
-      lineBuf += chunk.toString('utf8');
-      const lines = lineBuf.split('\n');
-      lineBuf = lines.pop() || '';
-      for (const l of lines) handleLine(l);
-    });
-
-    child.stderr.on('data', (chunk) => {
-      const s = chunk.toString('utf8');
-      stderr += s;
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      pushTerm('doubao', 'err', `\n[进程异常] ${err.message}\n`);
-      reject(err);
-    });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (lineBuf.trim()) handleLine(lineBuf);
-      const durationMs = Date.now() - startedAt;
-      const content = (finalResultText || streamedText).trim();
-      if (code !== 0 && !content) {
-        const msg = (stderr || `exit code ${code}`).trim().slice(0, 300);
-        pushTerm('doubao', 'err', `\n[退出码 ${code}] ${msg}\n`);
-        return reject(new Error(`豆包 CLI 异常退出: ${msg}`));
-      }
-      const promptTokens = Number(usage?.input_tokens || usage?.prompt_tokens) || estimateTokens(prompt);
-      const completionTokens =
-        Number(usage?.output_tokens || usage?.completion_tokens) ||
-        Math.max(estimateTokens(thinkingText + toolTokensText + content), 1);
-      const tps = Number((completionTokens / Math.max(0.2, durationMs / 1000)).toFixed(1));
-      pushTerm('doubao', 'sys', `\n✓ 执行完成 · ${(durationMs / 1000).toFixed(1)}s · 输出 ${completionTokens} tok (${tps} tok/s)\n`);
-      resolve({
-        worker: 'doubao',
-        model: modelId,
-        sessionId: capturedSessionId,
-        content,
-        durationMs,
-        promptTokens,
-        completionTokens,
-        tps
-      });
-    });
-  });
-}
-
-function executeCodebuddyCli({ projectDir, prompt, sessionId, resume = false, readOnly = false, allowedTools = 'Read,Write,Edit,Glob,Grep', timeoutMs = 240000 }) {
-  return new Promise((resolve, reject) => {
-    const bin = resolveBin('codebuddy');
-    if (!bin) return reject(new Error('未找到 codebuddy CLI，请检查安装状态'));
-
-    const modelId = LOCKED_MODELS.codebuddy.id; // Hard-locked hy4flash-free (0 credit)
-    const args = ['-p', '--model', modelId, '--output-format', 'stream-json', '--include-partial-messages'];
-
-    if (resume && sessionId) {
-      args.push('--resume', sessionId);
-    }
-    if (readOnly) {
-      args.push('--tools', 'Read,Glob,Grep');
-    } else {
-      args.push('--permission-mode', 'bypassPermissions', '--tools', allowedTools);
-    }
-    args.push('--', prompt);
-
-    const toolBadge = readOnly ? '--tools "Read,Glob,Grep" (只读沙箱)' : `--tools "${allowedTools}"`;
-    const displayCmd = `$ codebuddy -p --model ${modelId} ${toolBadge} "<任务指令>"`;
-    pushTerm('codebuddy', 'cmd', `\n${displayCmd}\n`);
-
-    const env = {
-      ...process.env,
-      PATH: [...EXTRA_BIN_DIRS, process.env.PATH || ''].join(path.delimiter)
-    };
-
-    const startedAt = Date.now();
-    const child = spawn(bin, args, { cwd: projectDir, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error(`CodeBuddy CLI 执行超时 (${Math.round(timeoutMs / 1000)}s)`));
-    }, timeoutMs);
-
-    let capturedSessionId = sessionId || '';
-    let streamedText = '';
-    let thinkingText = '';
-    let assistantText = '';
-    let resultText = '';
-    let usage = null;
-    let errorMsg = '';
-    let stderr = '';
-    let lineBuf = '';
-
-    const handleLine = (raw) => {
-      const line = raw.trim();
-      if (!line) return;
-      try {
-        const obj = JSON.parse(line);
-        if (obj.session_id) capturedSessionId = obj.session_id;
-        if (obj.type === 'stream_event') {
-          const delta = obj.event?.delta;
-          if (delta?.type === 'thinking_delta' && delta.thinking) {
-            thinkingText += delta.thinking;
-            liveRuntime.codebuddy.liveTokens = estimateTokens(thinkingText + streamedText);
-            pushTerm('codebuddy', 'think', delta.thinking);
-          } else if (delta?.type === 'text_delta' && delta.text) {
-            streamedText += delta.text;
-            liveRuntime.codebuddy.liveTokens = estimateTokens(thinkingText + streamedText);
-            pushTerm('codebuddy', 'out', delta.text);
-          }
-        } else if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
-          for (const c of obj.message.content) {
-            if (c.type === 'tool_use') {
-              pushTerm('codebuddy', 'tool', `⚡ [${c.name}] ${summarizeToolInput(c.input)}\n`);
-            } else if (c.type === 'text' && c.text) {
-              assistantText = c.text;
-            }
-          }
-          if (obj.message?.usage) usage = obj.message.usage;
-        } else if (obj.type === 'result') {
-          if (obj.usage) usage = obj.usage;
-          if (obj.is_error) {
-            errorMsg = (Array.isArray(obj.errors) && obj.errors[0]) || 'CodeBuddy 执行返回错误';
-          } else if (typeof obj.result === 'string') {
-            resultText = obj.result;
-          }
-        }
-      } catch {
-        // ignore non-JSON
-      }
-    };
-
-    child.stdout.on('data', (chunk) => {
-      lineBuf += chunk.toString('utf8');
-      const lines = lineBuf.split('\n');
-      lineBuf = lines.pop() || '';
-      for (const l of lines) handleLine(l);
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      pushTerm('codebuddy', 'err', `\n[进程异常] ${err.message}\n`);
-      reject(err);
-    });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (lineBuf.trim()) handleLine(lineBuf);
-      const durationMs = Date.now() - startedAt;
-      if (errorMsg) {
-        pushTerm('codebuddy', 'err', `\n[错误] ${errorMsg}\n`);
-        return reject(new Error(errorMsg));
-      }
-      const content = (resultText || assistantText || streamedText).trim();
-      if (code !== 0 && !content) {
-        const msg = (stderr || `exit code ${code}`).trim().slice(0, 300);
-        pushTerm('codebuddy', 'err', `\n[退出码 ${code}] ${msg}\n`);
-        return reject(new Error(`CodeBuddy CLI 异常退出: ${msg}`));
-      }
-      const promptTokens = Number(usage?.input_tokens) || estimateTokens(prompt);
-      const completionTokens =
-        Number(usage?.output_tokens) || Math.max(estimateTokens(thinkingText + content), 1);
-      const tps = Number((completionTokens / Math.max(0.2, durationMs / 1000)).toFixed(1));
-      pushTerm('codebuddy', 'sys', `\n✓ 执行完成 · credit: 0 · ${(durationMs / 1000).toFixed(1)}s · 输出 ${completionTokens} tok (${tps} tok/s)\n`);
-      resolve({
-        worker: 'codebuddy',
-        model: modelId,
-        sessionId: capturedSessionId,
-        content,
-        durationMs,
-        promptTokens,
-        completionTokens,
-        tps
-      });
-    });
-  });
-}
-
-function executeCodexRescueCli({ projectDir, prompt, timeoutMs = 300000 }) {
-  return new Promise((resolve, reject) => {
-    const bin = resolveBin('codex');
-    if (!bin) return reject(new Error('未找到 codex CLI，无法执行两振救援'));
-
-    const args = ['exec', '-C', projectDir, '-s', 'workspace-write', '--skip-git-repo-check', '--json', '--', prompt];
-    pushTerm('codex', 'cmd', `\n$ codex exec -C ${projectDir} -s workspace-write --json "<两振升级攻坚指令>"\n`);
-
-    const env = {
-      ...process.env,
-      PATH: [...EXTRA_BIN_DIRS, process.env.PATH || ''].join(path.delimiter)
-    };
-
-    const startedAt = Date.now();
-    const child = spawn(bin, args, { cwd: projectDir, env, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error(`Codex CLI 救援超时 (${Math.round(timeoutMs / 1000)}s)`));
-    }, timeoutMs);
-
-    let outputText = '';
-    let thinkingText = '';
-    let usage = null;
-    let stderr = '';
-    let lineBuf = '';
-
-    const handleLine = (raw) => {
-      const line = raw.trim();
-      if (!line) return;
-      try {
-        const ev = JSON.parse(line);
-        if (ev.type === 'turn.completed' && ev.usage) {
-          usage = ev.usage;
-        } else if (ev.type === 'item.completed' && ev.item) {
-          const item = ev.item;
-          if (item.type === 'reasoning' && item.text) {
-            thinkingText += item.text;
-            liveRuntime.codex.liveTokens = estimateTokens(thinkingText + outputText);
-            pushTerm('codex', 'think', `${item.text}\n`);
-          } else if (item.type === 'command_execution') {
-            pushTerm('codex', 'tool', `⚡ [$ ${item.command}] -> exit ${item.exit_code ?? 0}\n`);
-          } else if (item.type === 'file_change') {
-            pushTerm('codex', 'tool', `⚡ [文件变更] ${JSON.stringify(item.changes || '')}\n`);
-          } else if (item.type === 'agent_message' && item.text) {
-            outputText += (outputText ? '\n' : '') + item.text;
-            liveRuntime.codex.liveTokens = estimateTokens(thinkingText + outputText);
-            pushTerm('codex', 'out', `${item.text}\n`);
-          }
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    child.stdout.on('data', (chunk) => {
-      lineBuf += chunk.toString('utf8');
-      const lines = lineBuf.split('\n');
-      lineBuf = lines.pop() || '';
-      for (const l of lines) handleLine(l);
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-    });
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      pushTerm('codex', 'err', `\n[进程异常] ${err.message}\n`);
-      reject(err);
-    });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (lineBuf.trim()) handleLine(lineBuf);
-      const durationMs = Date.now() - startedAt;
-      if (code !== 0 && !outputText) {
-        const msg = (stderr || `exit code ${code}`).trim().slice(0, 300);
-        pushTerm('codex', 'err', `\n[退出码 ${code}] ${msg}\n`);
-        return reject(new Error(`Codex CLI 异常退出: ${msg}`));
-      }
-      const promptTokens = Number(usage?.input_tokens ?? estimateTokens(prompt));
-      const completionTokens = Number(usage?.output_tokens ?? Math.max(estimateTokens(thinkingText + outputText), 1));
-      const tps = Number((completionTokens / Math.max(0.2, durationMs / 1000)).toFixed(1));
-      pushTerm('codex', 'sys', `\n✓ Codex 攻坚完成 · ${(durationMs / 1000).toFixed(1)}s · 输出 ${completionTokens} tok (${tps} tok/s)\n`);
-      resolve({
-        worker: 'codex',
-        model: 'codex-cli',
-        sessionId: '',
-        content: outputText.trim(),
-        durationMs,
-        promptTokens,
-        completionTokens,
-        tps
-      });
-    });
-  });
-}
+const executeCodexRescueCli = createCodexAdapter({
+  model: MODELS.codex,
+  onTerm: (kind, text) => pushTerm('codex', kind, text),
+  onLiveTokens: (tokens) => {
+    liveRuntime.codex.liveTokens = tokens;
+  }
+});
 
 function setWorkerBusy(worker, status, activeTask) {
   const rt = liveRuntime[worker];
@@ -790,8 +352,9 @@ async function handleApi(req, res, urlObj) {
     const goal = String(body.goal || '').trim();
     const acceptance = String(body.acceptance || '').trim();
     const integrity = String(body.integrity || 'development').trim();
+    const testCmd = String(body.test_cmd || '').trim();
 
-    const briefMd = `# Project Brief: ${rawName}\n\n- **Directory**: \`${projectDir}\`\n- **Integrity Mode**: \`${integrity}\`\n- **Created At**: ${new Date().toISOString()}\n\n## Goal\n${goal || '(待补充)'}\n\n## Acceptance Criteria\n${acceptance || '(由指挥官执行独立验证)'}\n`;
+    const briefMd = `# Project Brief: ${rawName}\n\n- **Directory**: \`${projectDir}\`\n- **Integrity Mode**: \`${integrity}\`\n- **Test Command**: \`${testCmd || '(未配置)'}\`\n- **Created At**: ${new Date().toISOString()}\n\n## Goal\n${goal || '(待补充)'}\n\n## Acceptance Criteria\n${acceptance || '(由指挥官执行独立验证)'}\n\n## Test Command\n${testCmd ? '```sh\n' + testCmd + '\n```' : '(未配置，终审时由指挥官手工验证)'}\n`;
     fs.writeFileSync(path.join(twDir, 'BRIEF.md'), briefMd, 'utf8');
     if (!fs.existsSync(path.join(twDir, 'PROGRESS.md'))) {
       fs.writeFileSync(path.join(twDir, 'PROGRESS.md'), `# Milestone Progress: ${rawName}\n\n`, 'utf8');
@@ -813,6 +376,7 @@ async function handleApi(req, res, urlObj) {
       dir: projectDir,
       goal,
       integrity,
+      testCmd,
       baselineCommit: baseline.commit,
       createdAt: new Date().toISOString()
     };
@@ -893,12 +457,15 @@ async function handleApi(req, res, urlObj) {
         updatedAt: new Date().toISOString()
       };
       state.tasks.unshift(task);
-      state.workers[worker].tasks_assigned += 1;
+      recordTaskAssignment(state, task, worker, { isNewTask: true });
     } else {
       task.status = 'running';
       task.updatedAt = new Date().toISOString();
       if (allowFiles.length > 0) task.allowFiles = allowFiles;
       if (unscoped) task.unscoped = true;
+      // Heterogeneous retry: switching worker on the same task counts one new
+      // assignment for the new worker; same-worker rework does not double count.
+      recordTaskAssignment(state, task, worker);
     }
     saveState();
 
@@ -973,7 +540,7 @@ async function handleApi(req, res, urlObj) {
       if (execRes.sessionId) {
         task.sessions[worker] = execRes.sessionId;
       }
-      recordWorkerRunMetrics(worker, {
+      recordWorkerRunMetrics(state, worker, {
         promptTokens: execRes.promptTokens,
         completionTokens: execRes.completionTokens,
         durationMs: execRes.durationMs,
@@ -1118,7 +685,7 @@ async function handleApi(req, res, urlObj) {
       const audit = inspectWorktreeChanges(workspace.path);
       const accidentalEdits = audit.paths;
 
-      recordWorkerRunMetrics(reviewer, {
+      recordWorkerRunMetrics(state, reviewer, {
         promptTokens: execRes.promptTokens,
         completionTokens: execRes.completionTokens,
         durationMs: execRes.durationMs,
@@ -1181,6 +748,10 @@ async function handleApi(req, res, urlObj) {
     const creditWorker = lastAttempt?.worker || task.primaryWorker;
 
     if (outcome === 'passed') {
+      const gate = evaluateVerdictGate(task, { force: Boolean(body.force) });
+      if (!gate.ok) {
+        return sendJson(res, gate.status, { error: gate.error, code: 'CROSS_REVIEW_REQUIRED' });
+      }
       const wasAlreadyPassed = task.status === 'passed' || task.status === 'escalated_passed';
       task.status = creditWorker === 'codex' ? 'escalated_passed' : 'passed';
       task.commanderNotes = notes;
@@ -1268,7 +839,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 400, { error: `无法创建 Codex 隔离工作树：${err.message}` });
     }
 
-    state.workers.codex.tasks_assigned += 1;
+    recordTaskAssignment(state, task, 'codex');
     task.status = 'codex_rescuing';
     saveState();
 
@@ -1327,7 +898,7 @@ async function handleApi(req, res, urlObj) {
         mergeInfo.error = mergeResult.error || '';
       }
 
-      recordWorkerRunMetrics('codex', {
+      recordWorkerRunMetrics(state, 'codex', {
         promptTokens: execRes.promptTokens,
         completionTokens: execRes.completionTokens,
         durationMs: execRes.durationMs,
