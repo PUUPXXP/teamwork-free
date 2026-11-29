@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Teamwork Free · 双擎免费多智能体作战台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-left"></div>
+  <div class="bg-glow bg-glow-right"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">TF</div>
+      <div>
+        <div class="brand-title-row">
+          <h1>Teamwork Free</h1>
+          <span class="zero-cost-pill">¥0 纯免费锁死</span>
+        </div>
+        <p class="brand-sub">指挥官 Antigravity · 双免费 CLI 协同开发与交叉初审作战台</p>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="project-pill" id="activeProjectPill" title="独立沙盒工作目录">
+        <span class="pill-label">当前沙盒项目</span>
+        <strong id="projectNameText">尚未初始化项目</strong>
+        <code id="projectDirText">~/teamwork_projects/</code>
+      </div>
+
+      <button class="codex-pill" id="codexToggleBtn" title="两振未过时自动拉起 Codex CLI 救援">
+        <span class="shield-dot" id="codexDot"></span>
+        <span id="codexStatusText">Codex 两振兜底 · 待命 (0)</span>
+      </button>
+
+      <div class="sse-badge" id="sseBadge">
+        <span class="sse-dot"></span>
+        <span id="sseText">连接中</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 核心区：左右并排双免费 AI 实时任务简介 + CLI 终端窗口 -->
+    <section class="terminals-grid">
+      <!-- 左：豆包 CLI · DeepSeek V4.1 Flash -->
+      <article class="worker-card theme-doubao" id="card-doubao">
+        <div class="worker-head">
+          <div class="worker-identity">
+            <span class="worker-avatar">DS</span>
+            <div>
+              <div class="worker-name-row">
+                <h2>豆包 CLI · DeepSeek V4.1 Flash</h2>
+                <span class="role-chip">主力编码 / 算法 / 单测</span>
+              </div>
+              <div class="model-id-line">
+                <code>person-deepseek-v4-1-flash-261017</code>
+                <span class="sep">·</span>
+                <span>免费锁死</span>
+              </div>
+            </div>
+          </div>
+          <div class="worker-status-badge idle" id="status-doubao">待命中</div>
+        </div>
+
+        <div class="task-brief-box" id="brief-doubao">
+          <div class="brief-top">
+            <span class="brief-tag" id="role-tag-doubao">空闲等待派单</span>
+            <div class="live-metrics-inline">
+              <span class="metric-chip"><b id="live-time-doubao">0.0s</b> 耗时</span>
+              <span class="metric-chip"><b id="live-tps-doubao">0.0</b> tok/s</span>
+              <span class="metric-chip"><b id="live-tok-doubao">0</b> tok</span>
+            </div>
+          </div>
+          <div class="brief-title" id="task-title-doubao">等待指挥官下发编码或交叉审查任务…</div>
+          <div class="brief-desc" id="task-desc-doubao">当任务启动时，此处实时展示模块简介与独占文件锁范围。</div>
+          <div class="owned-files-row" id="files-doubao"></div>
+        </div>
+
+        <div class="cli-window">
+          <div class="cli-titlebar">
+            <div class="mac-dots"><i></i><i></i><i></i></div>
+            <span class="cli-title">doubao — stream-json live tty</span>
+            <div class="cli-actions">
+              <button class="cli-btn" data-clear="doubao">清屏</button>
+            </div>
+          </div>
+          <div class="cli-body" id="term-doubao">
+            <div class="term-placeholder">$ doubao 就绪 · 等待指挥官派发任务…</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 右：CodeBuddy CLI · 混元 4 Flash Free -->
+      <article class="worker-card theme-codebuddy" id="card-codebuddy">
+        <div class="worker-head">
+          <div class="worker-identity">
+            <span class="worker-avatar">HY</span>
+            <div>
+              <div class="worker-name-row">
+                <h2>CodeBuddy · 混元 4 Flash</h2>
+                <span class="role-chip">项目文档 / 探路 / 样板</span>
+              </div>
+              <div class="model-id-line">
+                <code>hy4flash-free</code>
+                <span class="sep">·</span>
+                <span>credit: 0 免费锁死</span>
+              </div>
+            </div>
+          </div>
+          <div class="worker-status-badge idle" id="status-codebuddy">待命中</div>
+        </div>
+
+        <div class="task-brief-box" id="brief-codebuddy">
+          <div class="brief-top">
+            <span class="brief-tag" id="role-tag-codebuddy">空闲等待派单</span>
+            <div class="live-metrics-inline">
+              <span class="metric-chip"><b id="live-time-codebuddy">0.0s</b> 耗时</span>
+              <span class="metric-chip"><b id="live-tps-codebuddy">0.0</b> tok/s</span>
+              <span class="metric-chip"><b id="live-tok-codebuddy">0</b> tok</span>
+            </div>
+          </div>
+          <div class="brief-title" id="task-title-codebuddy">等待指挥官下发文档、探路或交叉初审任务…</div>
+          <div class="brief-desc" id="task-desc-codebuddy">物理级工具沙箱保护（--tools / --allowedTools），严防越权修改。</div>
+          <div class="owned-files-row" id="files-codebuddy"></div>
+        </div>
+
+        <div class="cli-window">
+          <div class="cli-titlebar">
+            <div class="mac-dots"><i></i><i></i><i></i></div>
+            <span class="cli-title">codebuddy — hy4flash-free live tty</span>
+            <div class="cli-actions">
+              <button class="cli-btn" data-clear="codebuddy">清屏</button>
+            </div>
+          </div>
+          <div class="cli-body" id="term-codebuddy">
+            <div class="term-placeholder">$ codebuddy --model hy4flash-free 就绪 · 等待指挥官派发任务…</div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- 按需展开：两振未过 Codex CLI 攻坚救援抽屉 -->
+    <section class="codex-drawer hidden" id="codexDrawer">
+      <div class="codex-drawer-head">
+        <div>
+          <strong>🛡️ Codex CLI 两振升级攻坚终端</strong>
+          <span id="codexBriefText">仅在两个免费模型连续两次返工未过时介入</span>
+        </div>
+        <button class="cli-btn" id="codexCloseBtn">收起面板</button>
+      </div>
+      <div class="cli-body cli-body-short" id="term-codex">
+        <div class="term-placeholder">$ codex exec 待命中 · 尚未触发两振升级</div>
+      </div>
+    </section>
+
+    <!-- 图形可视化统计区：清爽三卡（成功率双环图 + 速度/时间曲线条形图 + Token 分布与精简任务流） -->
+    <section class="charts-grid">
+      <!-- 图表 1：任务成功率环形仪表 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <h3>任务验收成功率</h3>
+          <span class="viz-sub">指挥官终审通过率 &amp; 一次通过表现</span>
+        </div>
+        <div class="donuts-wrap">
+          <div class="donut-item">
+            <div class="donut-svg-box">
+              <svg viewBox="0 0 120 120" class="donut-svg">
+                <circle cx="60" cy="60" r="46" class="donut-track"></circle>
+                <circle cx="60" cy="60" r="46" class="donut-bar stroke-doubao" id="donut-doubao" stroke-dasharray="0 289"></circle>
+              </svg>
+              <div class="donut-center">
+                <strong id="rate-doubao">—</strong>
+                <span>DeepSeek</span>
+              </div>
+            </div>
+            <div class="donut-meta">
+              <div>通过 <b id="pass-doubao">0/0</b></div>
+              <div class="muted">一次过 <span id="first-doubao">0</span> · 互审 <span id="xrev-doubao">0</span></div>
+            </div>
+          </div>
+
+          <div class="donut-item">
+            <div class="donut-svg-box">
+              <svg viewBox="0 0 120 120" class="donut-svg">
+                <circle cx="60" cy="60" r="46" class="donut-track"></circle>
+                <circle cx="60" cy="60" r="46" class="donut-bar stroke-codebuddy" id="donut-codebuddy" stroke-dasharray="0 289"></circle>
+              </svg>
+              <div class="donut-center">
+                <strong id="rate-codebuddy">—</strong>
+                <span>混元 4 Flash</span>
+              </div>
+            </div>
+            <div class="donut-meta">
+              <div>通过 <b id="pass-codebuddy">0/0</b></div>
+              <div class="muted">一次过 <span id="first-codebuddy">0</span> · 互审 <span id="xrev-codebuddy">0</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 图表 2：速度 (tok/s) 与累计耗时可视化对比 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <h3>输出速度 &amp; 执行耗时</h3>
+          <span class="viz-sub">实时平均吞吐 (tok/s) 与近期趋势曲线</span>
+        </div>
+
+        <div class="speed-bars">
+          <div class="speed-row">
+            <div class="speed-label-line">
+              <span class="dot-label dot-doubao">豆包 DeepSeek V4.1</span>
+              <span><b id="avg-tps-doubao">0.0</b> tok/s · 累计 <b id="tot-time-doubao">0.0s</b></span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill fill-doubao" id="tps-bar-doubao" style="width: 4%"></div>
+            </div>
+            <svg viewBox="0 0 260 38" class="sparkline" id="spark-doubao" preserveAspectRatio="none"></svg>
+          </div>
+
+          <div class="speed-row">
+            <div class="speed-label-line">
+              <span class="dot-label dot-codebuddy">CodeBuddy 混元 4</span>
+              <span><b id="avg-tps-codebuddy">0.0</b> tok/s · 累计 <b id="tot-time-codebuddy">0.0s</b></span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill fill-codebuddy" id="tps-bar-codebuddy" style="width: 4%"></div>
+            </div>
+            <svg viewBox="0 0 260 38" class="sparkline" id="spark-codebuddy" preserveAspectRatio="none"></svg>
+          </div>
+        </div>
+      </div>
+
+      <!-- 图表 3：Token 消耗构成 & 最近里程碑任务流 -->
+      <div class="viz-card">
+        <div class="viz-header">
+          <h3>Token 消耗 &amp; 里程碑动态</h3>
+          <span class="viz-sub">总计已免费处理 <b id="grandTotalTokens">0</b> Tokens</span>
+        </div>
+
+        <div class="token-viz-box">
+          <div class="token-split-bar" id="tokenSplitBar">
+            <div class="seg-doubao" id="tok-seg-doubao" style="width: 50%"></div>
+            <div class="seg-codebuddy" id="tok-seg-codebuddy" style="width: 50%"></div>
+          </div>
+          <div class="token-legend">
+            <span><i class="swatch fill-doubao"></i>DeepSeek: <b id="tot-tok-doubao">0</b> <small id="io-tok-doubao">(入0/出0)</small></span>
+            <span><i class="swatch fill-codebuddy"></i>混元 4: <b id="tot-tok-codebuddy">0</b> <small id="io-tok-codebuddy">(入0/出0)</small></span>
+          </div>
+        </div>
+
+        <div class="mini-task-feed" id="taskFeed">
+          <div class="empty-feed">暂无历史里程碑任务</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

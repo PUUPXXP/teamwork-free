@@ -1,0 +1,259 @@
+<div align="center">
+
+# Teamwork Free
+
+**A zero-cost, multi-agent engineering team for your terminal — Antigravity commands, two free CLIs build, cross-review, and escalate only when needed.**
+
+[![MIT License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18-green)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)
+![¥0 Free Models](https://img.shields.io/badge/Models-%C2%A50%20Free-blue)
+
+**中文**：以 Antigravity 为总指挥官，调度豆包与 CodeBuddy 两大免费 CLI 协同编码、交叉初审、两振兜底，并在本地实时作战台全程可视化的多智能体工程工作流。
+
+</div>
+
+---
+
+## 目录
+
+- [为什么做 Teamwork Free？](#为什么做-teamwork-free)
+- [核心特性](#核心特性)
+- [协同工作流架构](#协同工作流架构)
+- [环境前置准备](#环境前置准备)
+- [一键安装](#一键安装)
+- [使用指南](#使用指南)
+- [实时可视化看板预览](#实时可视化看板预览)
+- [目录结构与安全设计](#目录结构与安全设计)
+- [开源协议](#开源协议)
+
+---
+
+## 为什么做 Teamwork Free？
+
+单智能体把「需求拆解 + 编码 + 单测 + 文档 + 审查 + 终审」全部塞进一条会话，会迅速撞上三堵墙：
+
+1. **上下文膨胀**：一个智能体既写代码又写文档又做审查，对话历史越滚越长，注意力被稀释，后期回答开始前后矛盾、遗漏契约。
+2. **Token 昂贵**：全程使用高价模型，长上下文 + 多轮返工的账单呈指数增长；更糟的是「用贵模型做只读挑刺」这类低价值消耗。
+3. **普通路由把 CLI 阉割成纯文本**：常见的多模型「路由/聚合」方案只做文本转发，丢掉了原生 CLI 的工具调用、权限沙箱、会话恢复（`--resume`）与流式输出——智能体退化成一个没有手脚的聊天框。
+
+Teamwork Free 换了一种做法：
+
+- **角色拆分、各司其职**：Antigravity 只做指挥与终审，不亲自下场写每一行代码；编码与文档交给两个**免费** CLI 并行处理，天然隔离上下文。
+- **免费模型锁死**：核心工作由豆包 `DeepSeek V4.1 Flash` 与 CodeBuddy `混元 4 Flash Free` 承担，模型 ID 在代码中**硬编码**，credit 为 0，成本锁死在 ¥0。
+- **保留原生 CLI 能力**：通过 `stream-json` 直连真实 CLI，完整保留工具调用、文件权限控制、原会话续跑与实时流式输出，看板里能看到每一个工具调用与思考过程。
+- **该省省、该花花**：只有两个免费模型连续两次返工都没过（「两振未过」）时，才升级到 Codex CLI 攻坚兜底。
+
+---
+
+## 核心特性
+
+- **指挥官 Antigravity 统筹**：负责需求访谈、里程碑拆解、文件独占锁分配、真实测试执行与终审裁决（`verdict`），不越俎代庖。
+- **双免费模型硬编码零成本锁死**：豆包 `person-deepseek-v4-1-flash-261017`（DeepSeek V4.1 Flash，默认 `--effort high`）负责核心逻辑与单测；CodeBuddy `hy4flash-free`（混元 4 Flash Free，`credit: 0`）负责文档、只读探路与脚手架。模型 ID 在 `server.mjs` 中写死，无法被「默认模型」悄悄替换成付费档。
+- **文件独占锁 `--allow-files`**：派单时声明允许修改的路径（如 `src/,tests/`），服务端在任务前后对沙盒做文件快照 diff，越权修改会被标记为 `ownership_violations` 并呈现在看板上。
+- **只读交叉初审 Cross-Review**：每完成一个任务，自动交给**另一位**免费 AI 审查（豆包产物由混元审，混元产物由豆包审）。CodeBuddy 作为审查员时采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包作为审查员时采用**只读指令约束**，并通过任务前后快照 diff 审计 `accidental_edits` 校验「零意外改动」。审查结论要求以 `VERDICT: PASS / ISSUES` 开头。
+- **原会话低成本返工 `--resume`**：返工复用同一 `task-id` 与原 `session_id`，用 `--resume` 在原会话里精准修复，或切换另一位免费模型异构重试，避免从头烧上下文。
+- **两振未过自动升级 Codex CLI 兜底**：`strikes >= 2` 时标记 `needs_codex_rescue`，调用 `escalate-codex` 让 Codex CLI（`codex exec`）接管硬骨头；未满两振会被拒绝（除非显式 `force`）。
+- **本地实时作战台**：`http://127.0.0.1:8799` 提供左右双 CLI 实时流式终端窗口与纯 SVG 可视化看板；`tf.mjs` 在检测到服务未启动时会自动后台拉起服务。
+
+---
+
+## 协同工作流架构
+
+```mermaid
+flowchart TD
+    U["用户"] -->|"/teamwork-free 目标"| CMD["指挥官 Antigravity"]
+    CMD -->|"Phase 1"| INT["需求对齐访谈<br/>目标 / 功能 / 验收标准"]
+    INT -->|"用户确认任务书"| INIT["init-project<br/>初始化独立沙盒 ~/teamwork_projects/&lt;name&gt;"]
+
+    INIT --> P2["Phase 2: 文件独占派单"]
+    P2 -->|"编码 / 单测"| DB["豆包 CLI<br/>DeepSeek V4.1 Flash<br/>--allow-files src/,tests/"]
+    P2 -->|"文档 / 探路 / 脚手架"| CB["CodeBuddy CLI<br/>混元 4 Flash Free<br/>--tools Read,Glob,Grep"]
+
+    DB --> CR["Cross-Review<br/>物理只读交叉初审"]
+    CB --> CR
+    CR -->|"另一位免费 AI 挑刺"| VER["指挥官终审<br/>真实测试 + verdict"]
+
+    VER -->|"passed"| DONE["验收归档<br/>写入 .teamwork/PROGRESS.md"]
+    VER -->|"rework · strikes + 1"| RE{"strikes >= 2 ?"}
+    RE -->|"否 · 第 1 振"| RW["原会话 --resume 返工<br/>或切换免费模型异构重试"]
+    RW --> P2
+    RE -->|"是 · 两振未过"| EX["escalate-codex<br/>Codex CLI 攻坚兜底"]
+    EX --> VER
+
+    DB -.->|"stream-json 实时流"| DASH["http://127.0.0.1:8799<br/>双 CLI 终端 + SVG 看板"]
+    CB -.->|"stream-json 实时流"| DASH
+    EX -.->|"实时流"| DASH
+```
+
+---
+
+## 环境前置准备
+
+| 依赖 | 用途 | 是否必需 |
+| :--- | :--- | :--- |
+| **Node.js >= 18** | 运行 `server.mjs` 与 `tf.mjs`（使用内置 `fetch`，无第三方依赖） | 必需 |
+| **豆包 CLI (`doubao`)** | 核心编码 / 单元测试 / 作为混元产物的审查员 | 必需 |
+| **CodeBuddy CLI (`codebuddy`，别名 `cbc`)** | 文档 / 只读探路 / 脚手架 / 作为豆包产物的审查员 | 必需 |
+| **Codex CLI (`codex`)** | 仅在两振未过时介入攻坚 | 可选 |
+
+1. **Node.js**：确保 `node -v` 为 18 或更高版本（建议 LTS）。
+2. **豆包 CLI**：安装 `doubao` 并确保其可执行文件在 `PATH` 中，按官方方式完成登录，随后运行 `doubao --help` 验证可用。
+3. **CodeBuddy CLI**：安装 `codebuddy`（或 `cbc`），完成登录，确认 `hy4flash-free` 模型可用且 `credit: 0`。
+4. **Codex CLI（可选）**：安装 `codex` 并登录；未安装时两振兜底会给出明确的「未找到 CLI」提示。
+
+> 服务会额外扫描 `$HOME/.npm-global/bin`、`$HOME/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 等常见目录来定位 CLI，安装到这些位置通常无需手动配置 `PATH`。
+
+---
+
+## 一键安装
+
+```bash
+git clone https://github.com/PUUPXXP/teamwork-free.git
+cd teamwork-free
+bash install.sh
+```
+
+`install.sh` 会把技能目录安装到 Antigravity 的技能目录（默认 `$HOME/.gemini/config/skills/teamwork-free`），之后重启 / 刷新 Antigravity 即可在对话中使用 `/teamwork-free`。
+
+**手动安装（无脚本时）**：把整个仓库目录拷贝为技能目录即可，例如：
+
+```bash
+mkdir -p "$HOME/.gemini/config/skills"
+cp -R ./teamwork-free "$HOME/.gemini/config/skills/teamwork-free"
+```
+
+安装后可通过以下命令自检（会按需自动拉起本地服务）：
+
+```bash
+node "$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs" status
+```
+
+---
+
+## 使用指南
+
+### 在 Antigravity 中：两阶段体验
+
+在对话中直接输入：
+
+```text
+/teamwork-free <你的目标>
+```
+
+**Phase 1 · 需求对齐访谈**：指挥官 Antigravity 会先与你确认「做什么」——项目名称、核心功能模块与文档交付物、客观可执行的验收标准（如单测脚本、接口输出断言）。若你已给出完整规格，可加 `[skip-interview]` 跳过。确认后自动初始化独立沙盒，并提示你打开看板观战。
+
+**Phase 2 · 并行派单 → 免费交叉初审 → 指挥官终审**：编码交给豆包、文档交给混元，二者可并发执行、左右分屏实时滚动；每个任务完成后由另一位免费 AI 只读挑刺；指挥官亲自运行真实测试并终审。未过则低成本返工，两振未过则升级 Codex CLI 兜底。
+
+### 底层 `tf.mjs` 子命令速查表
+
+所有命令均通过 `scripts/tf.mjs` 执行；若看板服务未启动，脚本会自动后台拉起 `server.mjs`。下表路径中的 `TF` 代表 `$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs`。
+
+| 子命令 | 作用 | 常用参数 |
+| :--- | :--- | :--- |
+| `status` | 查看看板地址、当前项目、CLI 安装情况与最近任务（别名 `up`） | 无 |
+| `init-project` | 初始化独立沙盒项目与 `.teamwork/BRIEF.md`、`PROGRESS.md` | `--name <slug>` `--goal "<目标>"` `--acceptance "<验收标准>"` `[--integrity <mode>]`（默认 `development`） `[--dir <目录>]` |
+| `run` | 派单给豆包或 CodeBuddy，声明独占文件锁并执行 | `--worker doubao\|codebuddy` `--role coding\|docs\|explore` `--allow-files "a/,b.md"` `[--brief "<简介>"]` `[--effort high\|medium]` `[--task-id <id>]` `[--resume]` `[--read-only]` `[--allowed-tools "Read,Glob,Grep"]` `[--project-dir <目录>]` `--prompt "<指令>"`；豆包 `coding` 角色默认 `--effort high`，其余默认 `medium` |
+| `cross-review` | 让另一位免费 AI 以物理只读模式交叉初审 | `--task-id <id>` `[--criteria "<额外检查点>"]` |
+| `verdict` | 指挥官终审：通过或打回返工（打回自动累加 strikes） | `--task-id <id>` `--outcome passed\|rework` `[--notes "<评语/报错摘要>"]` |
+| `escalate-codex` | 两振未过时升级 Codex CLI 攻坚兜底 | `--task-id <id>` `[--prompt "<补充要求>"]` `[--force]` |
+
+示例：
+
+```bash
+TF="$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs"
+
+# 初始化项目
+node "$TF" init-project --name "demo" --goal "实现核心引擎" --acceptance "node --test 全部通过"
+
+# 派发编码任务（豆包）
+node "$TF" run --worker doubao --role coding --effort high \
+  --title "实现核心引擎与单元测试" \
+  --allow-files "src/,tests/" \
+  --prompt "实现 src/engine.mjs 核心逻辑及边界单测"
+
+# 交叉初审 → 终审
+node "$TF" cross-review --task-id "<task_id>" --criteria "核对函数签名与边界异常"
+node "$TF" verdict --task-id "<task_id>" --outcome passed --notes "单测全过，互审无遗漏"
+
+# 两振未过时兜底
+node "$TF" escalate-codex --task-id "<task_id>" --prompt "修复并发竞态"
+```
+
+---
+
+## 实时可视化看板预览
+
+初始化项目后打开 **http://127.0.0.1:8799** 。看板通过 SSE (`/api/events`) 实时推送，所有图表均为原生 SVG / CSS 绘制，零前端依赖。
+
+- **双实时流式 CLI 窗口**：左侧为豆包 DeepSeek（青色系 `#38bdf8`），右侧为 CodeBuddy 混元（绿色系 `#34d399`），以 `stream-json` 逐块渲染思考、文本、工具调用与系统消息；两振未过时下方展开琥珀色（`#f59e0b`）Codex 救援抽屉。颜色语义：**蓝/青 = 豆包输出**、**绿 = CodeBuddy 输出**、**灰蓝斜体 = 思考 (thinking, #94a3b8)**、**黄 = 工具调用 (tool)**、**红 = 错误 (err)**。
+- **成功率双环图**：两个 SVG 环形仪表分别展示豆包与混元的指挥官终审通过率，附「通过 n/m、一次过、互审次数」明细。
+- **tok/s 速度曲线**：实时平均吞吐（tok/s）柱状对比 + 近期趋势 sparkline 曲线，并累计显示执行耗时。
+- **Token 分布条**：堆叠条展示两大模型各自消耗的 Token 占比（含输入 / 输出细分），顶部显示「总计已免费处理 Tokens」。
+
+顶部还展示当前沙盒项目、Codex 两振兜底状态及 SSE 连接指示灯，便于一眼掌握全局。
+
+---
+
+## 目录结构与安全设计
+
+```text
+teamwork-free/
+├── SKILL.md                 # Antigravity 技能定义（角色、SOP、命令示例）
+├── README.md                # 本文档
+├── LICENSE                  # MIT 开源协议
+├── package.json             # 项目元信息 / npm scripts / 测试入口
+├── install.sh               # 一键安装脚本：将技能安装到 Antigravity 技能目录
+├── scripts/
+│   ├── server.mjs           # 本地编排服务：HTTP API、SSE 推送、CLI 执行、快照审计、看板托管
+│   └── tf.mjs               # 轻量 CLI 包装器：确保服务在线并转发子命令
+├── tests/
+│   └── smoke.test.mjs       # 冒烟测试：核心命令与服务的快速验证
+├── web/
+│   ├── index.html           # 看板结构：双 CLI 终端、图表区、Codex 抽屉
+│   ├── styles.css           # 主题与配色（豆包青 / 混元绿 / Codex 琥珀）
+│   └── app.js               # SSE 客户端与 SVG 图表渲染
+└── data/
+    └── state.json           # 运行时状态（项目、任务、统计），自动生成
+```
+
+> 项目沙盒统一位于 `$HOME/teamwork_projects/<project-slug>`，每个项目内含独立的 `.teamwork/BRIEF.md` 与 `.teamwork/PROGRESS.md`。
+
+**安全设计**
+
+- **文件独占锁**：每个任务在 `--allow-files` 声明的路径之外无权落盘；服务端在任务前后做工作区快照 diff，越权改动记为 `ownership_violations`，只读模式下任何改动都会被视为违规。
+- **只读交叉初审**：CodeBuddy 采用**物理级** `--tools Read,Glob,Grep` 工具白名单从底层阻断写操作；豆包采用**只读指令约束**，并通过任务前后快照 diff 审计 `accidental_edits` 是否为空，确保审查过程零落盘。
+- **零成本硬锁**：模型 ID 写死在 `LOCKED_MODELS` 中，核心工作只用 `credit: 0` 的免费模型；付费的 Codex 仅在两振未过时经显式升级触发。
+- **本地回环绑定**：服务仅监听 `127.0.0.1:8799`，并为本地地址设置 `NO_PROXY`；静态文件服务做路径穿越校验（`safePath` 必须位于 `web/` 目录内）。
+- **原子状态写入**：`state.json` 通过临时文件 + `rename` 原子落盘，避免中断导致状态损坏。
+- **命令安全**：CLI 以 `spawn(..., { shell: false })` 启动，避免 shell 注入；任务超时自动 `SIGTERM` 回收。
+
+---
+
+## 开源协议
+
+本项目基于 **MIT License** 开源，可自由使用、修改与分发，详见仓库根目录下的 `LICENSE` 文件。
+
+```text
+MIT License
+
+Copyright (c) 2026 PUUPXXP
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

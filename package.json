@@ -1,0 +1,24 @@
+{
+  "name": "teamwork-free",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-cost multi-agent engineering workflow: Doubao CLI (DeepSeek V4.1 Flash, locked) + CodeBuddy CLI (Hunyuan 4 Flash Free, locked), with a live dual-CLI dashboard at http://127.0.0.1:8799.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node scripts/server.mjs",
+    "cli": "node scripts/tf.mjs",
+    "test": "node --test tests/"
+  },
+  "keywords": [
+    "multi-agent",
+    "orchestrator",
+    "dashboard",
+    "zero-cost",
+    "skill"
+  ],
+  "author": "PUUPXXP",
+  "license": "MIT"
+}

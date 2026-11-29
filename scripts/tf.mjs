@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SERVER_SCRIPT = path.join(__dirname, 'server.mjs');
+const BASE_URL = (process.env.TEAMWORK_FREE_URL || 'http://127.0.0.1:8799').replace(/\/+$/, '');
+
+async function ensureServer() {
+  try {
+    const r = await fetch(`${BASE_URL}/api/health`);
+    if (r.ok) return;
+  } catch {
+    // spawn background daemon
+  }
+  const child = spawn(process.execPath, [SERVER_SCRIPT], {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      NO_PROXY: '127.0.0.1,localhost,::1',
+      no_proxy: '127.0.0.1,localhost,::1'
+    }
+  });
+  child.unref();
+
+  for (let i = 0; i < 25; i++) {
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      const check = await fetch(`${BASE_URL}/api/health`);
+      if (check.ok) return;
+    } catch {
+      // wait
+    }
+  }
+  throw new Error(`无法启动或连接 Teamwork Free 服务 (${BASE_URL})`);
+}
+
+function parseFlags(argv) {
+  const cmd = argv[2] || 'status';
+  const opts = {};
+  for (let i = 3; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        opts[key] = true;
+      } else {
+        opts[key] = next;
+        i++;
+      }
+    }
+  }
+  return { cmd, opts };
+}
+
+async function postJson(endpoint, body) {
+  const resp = await fetch(`${BASE_URL}${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+async function main() {
+  const { cmd, opts } = parseFlags(process.argv);
+  await ensureServer();
+
+  if (cmd === 'up' || cmd === 'status') {
+    const resp = await fetch(`${BASE_URL}/api/state`);
+    const st = await resp.json();
+    console.log(
+      JSON.stringify(
+        {
+          dashboard_url: BASE_URL,
+          active_project: st.activeProject,
+          cli_installed: st.cliInstalled,
+          workers: st.workers,
+          recent_tasks: st.tasks.slice(0, 6).map((t) => ({
+            id: t.id,
+            title: t.title,
+            worker: t.primaryWorker,
+            status: t.status,
+            strikes: t.strikes
+          }))
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (cmd === 'init-project') {
+    const data = await postJson('/api/projects/init', {
+      name: opts.name,
+      goal: opts.goal || '',
+      acceptance: opts.acceptance || '',
+      integrity: opts.integrity || 'development',
+      custom_dir: opts.dir || undefined
+    });
+    console.log(JSON.stringify({ dashboard_url: BASE_URL, ...data }, null, 2));
+    return;
+  }
+
+  if (cmd === 'run') {
+    if (!opts.prompt) throw new Error('缺少 --prompt 参数');
+    const data = await postJson('/api/tasks/run', {
+      task_id: opts['task-id'] || undefined,
+      worker: opts.worker || 'doubao',
+      title: opts.title || '模块开发任务',
+      brief: opts.brief || opts.title || '',
+      role: opts.role || (opts.worker === 'codebuddy' ? 'docs' : 'coding'),
+      project_dir: opts['project-dir'] || undefined,
+      allow_files: opts['allow-files'] || '',
+      allowed_tools: opts['allowed-tools'] || undefined,
+      effort: opts.effort || undefined,
+      read_only: Boolean(opts['read-only']),
+      resume: Boolean(opts.resume),
+      prompt: opts.prompt
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === 'cross-review') {
+    if (!opts['task-id']) throw new Error('缺少 --task-id 参数');
+    const data = await postJson('/api/tasks/cross-review', {
+      task_id: opts['task-id'],
+      extra_criteria: opts.criteria || ''
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === 'verdict') {
+    if (!opts['task-id'] || !opts.outcome) throw new Error('需要提供 --task-id 与 --outcome (passed|rework)');
+    const data = await postJson('/api/tasks/verdict', {
+      task_id: opts['task-id'],
+      outcome: opts.outcome,
+      notes: opts.notes || ''
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === 'escalate-codex') {
+    if (!opts['task-id']) throw new Error('缺少 --task-id 参数');
+    const data = await postJson('/api/tasks/escalate-codex', {
+      task_id: opts['task-id'],
+      prompt: opts.prompt || '',
+      force: Boolean(opts.force)
+    });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  console.error(
+    `用法:\n` +
+      `  node tf.mjs status\n` +
+      `  node tf.mjs init-project --name <slug> --goal "<目标>" [--acceptance "<验收标准>"]\n` +
+      `  node tf.mjs run --worker doubao|codebuddy --title "<简介>" [--task-id <id>] [--role coding|docs|explore] [--allow-files "a.js,b.md"] [--effort high] [--resume] --prompt "<指令>"\n` +
+      `  node tf.mjs cross-review --task-id <id> [--criteria "<额外检查点>"]\n` +
+      `  node tf.mjs verdict --task-id <id> --outcome passed|rework [--notes "<评语/报错摘要>"]\n` +
+      `  node tf.mjs escalate-codex --task-id <id> [--prompt "<补充要求>"]`
+  );
+  process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(`[Teamwork Free Error] ${err.message}`);
+  process.exit(1);
+});
