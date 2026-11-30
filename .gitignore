@@ -5,3 +5,7 @@ data/
 .DS_Store
 *.log
 *.tmp
+mcp/credential
+mcp/venv/
+mcp/__pycache__/
+*.pyc

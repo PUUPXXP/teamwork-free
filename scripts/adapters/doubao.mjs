@@ -1,7 +1,8 @@
 /**
  * 豆包 CLI adapter: argv construction + stream-json interpretation.
- * `ask_risky` is the verified non-interactive permission mode on doubao 2.38.4;
- * `always_allow` is rejected by the CLI as an unavailable mode.
+ * In read-only mode, uses `--permission-mode ask_risky`.
+ * In writable mode, uses `--dangerously-bypass-approvals-and-sandbox`
+ * (mutually exclusive with `--permission-mode` on doubao 2.38.4).
  */
 import {
   computeTps,
@@ -27,23 +28,17 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
     const bin = resolveCliBin(model.bin || 'doubao');
     if (!bin) throw new Error('未找到 doubao CLI，请检查安装状态');
 
-    const permMode = 'ask_risky';
     const args = ['-C', projectDir];
     if (resume && sessionId) {
       args.push('--resume', sessionId);
     }
-    args.push(
-      '--model',
-      modelId,
-      '--effort',
-      effort,
-      '--permission-mode',
-      permMode,
-      '--output-format',
-      'stream-json',
-      '-p',
-      prompt
-    );
+    args.push('--model', modelId, '--effort', effort);
+    if (readOnly) {
+      args.push('--permission-mode', 'ask_risky');
+    } else {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+    }
+    args.push('--output-format', 'stream-json', '-p', prompt);
 
     const displayCmd = formatCommandForDisplay('doubao', args, prompt);
     onTerm('cmd', `\n${displayCmd}\n`);

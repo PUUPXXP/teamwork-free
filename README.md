@@ -23,6 +23,7 @@
 - [环境前置准备](#环境前置准备)
 - [一键安装](#一键安装)
 - [使用指南](#使用指南)
+- [Gemini MCP 连接器](#gemini-mcp-连接器)
 - [环境变量与模型配置](#环境变量与模型配置)
 - [实时可视化看板预览](#实时可视化看板预览)
 - [安全边界与诚实声明](#安全边界与诚实声明)
@@ -108,7 +109,7 @@ flowchart TD
 
 | CLI | 兼容版本 | 验证命令 | 本项目依赖的参数契约 |
 | :--- | :--- | :--- | :--- |
-| 豆包 | `>= <doubao-version>`（实测 2.38.4） | `doubao --version` | `-C` / `--resume` / `--model` / `--effort` / `--permission-mode ask_risky` / `--output-format stream-json` / `-p` |
+| 豆包 | `>= <doubao-version>`（实测 2.38.4） | `doubao --version` | `-C` / `--resume` / `--model` / `--effort` / `--dangerously-bypass-approvals-and-sandbox`（写模式）或 `--permission-mode ask_risky`（只读模式） / `--output-format stream-json` / `-p` |
 | CodeBuddy | `>= <codebuddy-version>` | `codebuddy --version`（或 `cbc --version`） | `-p` / `--model` / `--output-format stream-json` / `--include-partial-messages` / `--tools` / `--resume` / `-- <prompt>` |
 | Codex | `>= <codex-version>` | `codex --version` | `exec -C` / `-s workspace-write` / `--skip-git-repo-check` / `--json` / `-- <prompt>` |
 
@@ -178,6 +179,28 @@ node "$HOME/.gemini/config/skills/teamwork-free/scripts/tf.mjs" status
 **参数语义**：`--title` 是看板/任务列表里的短标题，`--brief` 是交给 worker 的完整任务说明；省略 `--brief` 时与 `--title` 相同，两者不要混用成长段落。`--unscoped` 只用于确实无法预先枚举文件的受控任务，关闭后任何路径改动都不再触发 `ownership_violations`。`--force` 在 `verdict` 中跳过「必须先交叉初审」的硬门禁，在 `escalate-codex` 中跳过「必须满两振」的限制。
 
 所有子命令都支持 `--token <48位hex>` 显式覆盖写令牌（默认自动读取 `data/secret`，测试或临时服务可用它指定另一个实例）。
+
+### Gemini MCP 连接器
+
+仓库内置了面向 Gemini 客户端（及任意支持 stdio 的 MCP 客户端）的连接器源码，位于 `mcp/` 目录：
+
+- `mcp/teamwork_mcp.py`：暴露 `teamwork_status`、`teamwork_init_project`、`teamwork_run`、`teamwork_result` 四个工具，默认以可写模式派单（未指定 `allow_files` 时自动透传 `unscoped=True`），并为全部工具显式标注 `destructiveHint=False`。
+- `mcp/requirements.txt`：Python 依赖（`mcp>=1.0.0`）。
+- `mcp/README.md`：完整安装、凭据（`credential`）同步、客户端注册与排查指南。
+
+快速部署示例：
+
+```bash
+MCP_DIR="$HOME/.local/share/teamwork-free-mcp"
+mkdir -p "$MCP_DIR"
+cp mcp/teamwork_mcp.py mcp/requirements.txt "$MCP_DIR/"
+python3 -m venv "$MCP_DIR/venv"
+"$MCP_DIR/venv/bin/pip" install -r "$MCP_DIR/requirements.txt"
+cp ~/.gemini/config/skills/teamwork-free/data/secret "$MCP_DIR/credential"
+chmod 600 "$MCP_DIR/credential"
+```
+
+详细参数与排障见 [`mcp/README.md`](mcp/README.md)。
 
 ### 环境变量与模型配置
 
@@ -255,9 +278,14 @@ node "$TF" escalate-codex --task-id "<task_id>" --prompt "修复并发竞态"
 teamwork-free/
 ├── SKILL.md                 # Antigravity 技能定义（角色、SOP、命令示例）
 ├── README.md                # 本文档
+├── CHANGELOG.md             # 版本更新说明
 ├── LICENSE                  # MIT 开源协议
 ├── package.json             # 项目元信息 / npm scripts / 测试入口
 ├── install.sh               # 一键安装脚本：将技能安装到 Antigravity 技能目录
+├── mcp/
+│   ├── teamwork_mcp.py      # Gemini 本地 stdio MCP 连接器（默认可写/unscoped 及非破坏性注解）
+│   ├── requirements.txt     # MCP 连接器 Python 依赖
+│   └── README.md            # MCP 连接器安装与使用说明
 ├── scripts/
 │   ├── core/
 │   │   ├── security.mjs     # 安全内核：写令牌、严格 CORS、Host 白名单、项目目录边界校验
@@ -265,7 +293,7 @@ teamwork-free/
 │   │   ├── process.mjs      # 子进程启动（detached 进程组）、超时 SIGTERM→SIGKILL 杀树、stream-json 行缓冲
 │   │   └── state.mjs        # state.json 原子落盘 + 完结任务裁剪、verdict 状态机门禁、派单/通过统计记账
 │   ├── adapters/
-│   │   ├── doubao.mjs       # 豆包 CLI 参数构造与 stream-json 解析（permission-mode 实测为 ask_risky）
+│   │   ├── doubao.mjs       # 豆包 CLI 参数构造与 stream-json 解析（写模式全放行，只读模式 ask_risky）
 │   │   ├── codebuddy.mjs    # CodeBuddy CLI 参数构造与 stream-json 解析（保留 -p 传参结构）
 │   │   └── codex.mjs        # Codex CLI 两振救援适配（codex exec --json）
 │   ├── config/
