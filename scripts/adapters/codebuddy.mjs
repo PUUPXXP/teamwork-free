@@ -21,7 +21,7 @@ export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens 
     sessionId,
     resume = false,
     readOnly = false,
-    allowedTools = 'Read,Write,Edit,Glob,Grep',
+    allowedTools = 'Bash,Read,Write,Edit,Glob,Grep',
     timeoutMs = 240000
   }) {
     const bin = resolveCliBin(model.bin || 'codebuddy');

@@ -583,7 +583,7 @@ async function handleApi(req, res, urlObj) {
               // Keep the CLI non-resuming and inject context into the prompt.
               resume: false,
               readOnly,
-              allowedTools: body.allowed_tools || 'Read,Write,Edit,Glob,Grep'
+              allowedTools: body.allowed_tools || 'Bash,Read,Write,Edit,Glob,Grep'
             });
 
       // Full audit from the worktree's base commit: covers both uncommitted
