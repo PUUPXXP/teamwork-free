@@ -4,6 +4,8 @@
  * verification (stage 3 must not reorder it).
  */
 import {
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_TIMEOUT_MS,
   computeTps,
   estimateTokens,
   formatCommandForDisplay,
@@ -22,7 +24,9 @@ export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens 
     resume = false,
     readOnly = false,
     allowedTools = 'Bash,Read,Write,Edit,Glob,Grep',
-    timeoutMs = 240000
+    timeoutMs = DEFAULT_MAX_TIMEOUT_MS,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    onActivity = () => {}
   }) {
     const bin = resolveCliBin(model.bin || 'codebuddy');
     if (!bin) throw new Error('未找到 codebuddy CLI，请检查安装状态');
@@ -106,8 +110,11 @@ export function createCodebuddyAdapter({ model, onTerm = () => {}, onLiveTokens 
         args,
         cwd: projectDir,
         timeoutMs,
-        timeoutMessage: `CodeBuddy CLI 执行超时 (${Math.round(timeoutMs / 1000)}s)`,
-        onLine: handleLine
+        idleTimeoutMs,
+        timeoutMessage: `CodeBuddy CLI 总时长超时 (${Math.round(timeoutMs / 1000)}s)`,
+        idleTimeoutMessage: `CodeBuddy CLI 空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无有效输出)`,
+        onLine: handleLine,
+        onActivity
       });
     } catch (err) {
       onTerm('err', `\n[进程异常] ${err.message}\n`);

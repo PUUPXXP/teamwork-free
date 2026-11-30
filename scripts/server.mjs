@@ -33,7 +33,7 @@ import {
   recordWorkerRunMetrics,
   saveStateAtomic
 } from './core/state.mjs';
-import { resolveCliBin } from './core/process.mjs';
+import { resolveCliBin, resolveTimeoutConfig } from './core/process.mjs';
 import { createDoubaoAdapter } from './adapters/doubao.mjs';
 import { createCodebuddyAdapter } from './adapters/codebuddy.mjs';
 import { createCodexAdapter } from './adapters/codex.mjs';
@@ -121,6 +121,11 @@ const verifyWriteToken = createTokenVerifier(SECRET_STATE.token);
 const corsPolicy = createCorsPolicy({ port: PORT, originHost: HOST });
 const hostPolicy = createHostPolicy({ port: PORT, host: HOST });
 const allowedRoots = resolveAllowedRoots(ALLOWED_ROOTS_RAW, { homeDir: os.homedir() });
+const SERVICE_TIMEOUT = resolveTimeoutConfig();
+if (!SERVICE_TIMEOUT.ok) {
+  console.error(`[Teamwork Free] 超时环境变量配置无效：${SERVICE_TIMEOUT.error}`);
+  process.exit(1);
+}
 
 const state = loadState({ stateFile: STATE_FILE, models: MODELS });
 
@@ -130,9 +135,9 @@ const projectMutex = createProjectMutex();
 
 // Live in-memory runtime state for real-time CLI panes
 const liveRuntime = {
-  doubao: { status: 'idle', activeTask: null, startedAt: 0, elapsedMs: 0, liveTokens: 0, liveTps: 0, buffer: [] },
-  codebuddy: { status: 'idle', activeTask: null, startedAt: 0, elapsedMs: 0, liveTokens: 0, liveTps: 0, buffer: [] },
-  codex: { status: 'idle', activeTask: null, startedAt: 0, elapsedMs: 0, liveTokens: 0, liveTps: 0, buffer: [] }
+  doubao: { status: 'idle', activeTask: null, startedAt: 0, lastActivityAt: 0, elapsedMs: 0, idleMs: 0, liveTokens: 0, liveTps: 0, buffer: [] },
+  codebuddy: { status: 'idle', activeTask: null, startedAt: 0, lastActivityAt: 0, elapsedMs: 0, idleMs: 0, liveTokens: 0, liveTps: 0, buffer: [] },
+  codex: { status: 'idle', activeTask: null, startedAt: 0, lastActivityAt: 0, elapsedMs: 0, idleMs: 0, liveTokens: 0, liveTps: 0, buffer: [] }
 };
 
 const MAX_TERM_ITEMS = 240;
@@ -173,16 +178,19 @@ function pushTerm(worker, kind, text) {
 
 // Live 400ms ticker for active CLI panes
 setInterval(() => {
+  const now = Date.now();
   for (const worker of ['doubao', 'codebuddy', 'codex']) {
     const rt = liveRuntime[worker];
     if (rt.status !== 'idle' && rt.startedAt > 0) {
-      rt.elapsedMs = Date.now() - rt.startedAt;
+      rt.elapsedMs = now - rt.startedAt;
+      rt.idleMs = rt.lastActivityAt > 0 ? Math.max(0, now - rt.lastActivityAt) : rt.elapsedMs;
       const sec = Math.max(0.2, rt.elapsedMs / 1000);
       rt.liveTps = Number((rt.liveTokens / sec).toFixed(1));
       broadcast('worker_tick', {
         worker,
         status: rt.status,
         elapsedMs: rt.elapsedMs,
+        idleMs: rt.idleMs,
         liveTokens: rt.liveTokens,
         liveTps: rt.liveTps,
         activeTask: rt.activeTask
@@ -236,23 +244,45 @@ const executeCodexRescueCli = createCodexAdapter({
 });
 
 function setWorkerBusy(worker, status, activeTask) {
+  const now = Date.now();
   const rt = liveRuntime[worker];
   rt.status = status;
   rt.activeTask = activeTask;
-  rt.startedAt = Date.now();
+  rt.startedAt = now;
+  rt.lastActivityAt = now;
   rt.elapsedMs = 0;
+  rt.idleMs = 0;
   rt.liveTokens = 0;
   rt.liveTps = 0;
   broadcast('state_changed', buildPublicSnapshot());
 }
 
-function setWorkerIdle(worker) {
+function touchWorkerActivity(worker, ts = Date.now()) {
   const rt = liveRuntime[worker];
-  rt.elapsedMs = rt.startedAt ? Date.now() - rt.startedAt : 0;
+  if (!rt || rt.status === 'idle') return;
+  rt.lastActivityAt = ts;
+  rt.idleMs = 0;
+}
+
+function setWorkerIdle(worker) {
+  const now = Date.now();
+  const rt = liveRuntime[worker];
+  rt.elapsedMs = rt.startedAt ? now - rt.startedAt : 0;
+  rt.idleMs = rt.lastActivityAt ? Math.max(0, now - rt.lastActivityAt) : 0;
   rt.status = 'idle';
   rt.activeTask = null;
   rt.startedAt = 0;
+  rt.lastActivityAt = 0;
   broadcast('state_changed', buildPublicSnapshot());
+}
+
+function buildTimeoutErrorFields(err) {
+  if (err?.code !== 'idle_timeout' && err?.code !== 'max_timeout') return {};
+  return {
+    timeout_reason: err.code,
+    elapsed_ms: err.elapsedMs,
+    idle_ms: err.idleMs
+  };
 }
 
 const MAX_JSON_BODY_BYTES = 4 * 1024 * 1024;
@@ -476,6 +506,14 @@ async function handleApi(req, res, urlObj) {
     const effort = String(body.effort || (role === 'coding' ? 'high' : 'medium'));
     const resume = Boolean(body.resume);
 
+    const timeoutCfg = resolveTimeoutConfig({
+      taskTimeoutMs: body.timeout_ms,
+      taskIdleTimeoutMs: body.idle_timeout_ms
+    });
+    if (!timeoutCfg.ok) {
+      return sendJson(res, 400, { error: timeoutCfg.error });
+    }
+
     // Hard rule: a write task must declare its file lock. Only an explicit
     // `unscoped: true` (CLI `--unscoped`) may turn the ownership audit off.
     if (!readOnly && !unscoped && allowFiles.length === 0) {
@@ -572,7 +610,10 @@ async function handleApi(req, res, urlObj) {
               effort,
               sessionId: prevSessionId,
               resume: resume && Boolean(prevSessionId),
-              readOnly
+              readOnly,
+              timeoutMs: timeoutCfg.timeoutMs,
+              idleTimeoutMs: timeoutCfg.idleTimeoutMs,
+              onActivity: (ts) => touchWorkerActivity('doubao', ts)
             })
           : await executeCodebuddyCli({
               projectDir: workspace.path,
@@ -583,7 +624,10 @@ async function handleApi(req, res, urlObj) {
               // Keep the CLI non-resuming and inject context into the prompt.
               resume: false,
               readOnly,
-              allowedTools: body.allowed_tools || 'Bash,Read,Write,Edit,Glob,Grep'
+              allowedTools: body.allowed_tools || 'Bash,Read,Write,Edit,Glob,Grep',
+              timeoutMs: timeoutCfg.timeoutMs,
+              idleTimeoutMs: timeoutCfg.idleTimeoutMs,
+              onActivity: (ts) => touchWorkerActivity('codebuddy', ts)
             });
 
       // Full audit from the worktree's base commit: covers both uncommitted
@@ -673,7 +717,7 @@ async function handleApi(req, res, urlObj) {
       saveState();
       setWorkerIdle(worker);
       responseStatus = 502;
-      responsePayload = { error: err.message, task_id: task.id };
+      responsePayload = { error: err.message, task_id: task.id, ...buildTimeoutErrorFields(err) };
     } finally {
       // Violations and read-only reviews are discarded here: the main workspace
       // never sees them. Merged branches are already in main, so both are safe.
@@ -750,13 +794,19 @@ async function handleApi(req, res, urlObj) {
           ? await executeCodebuddyCli({
               projectDir: workspace.path,
               prompt: reviewPrompt,
-              readOnly: true
+              readOnly: true,
+              timeoutMs: SERVICE_TIMEOUT.timeoutMs,
+              idleTimeoutMs: SERVICE_TIMEOUT.idleTimeoutMs,
+              onActivity: (ts) => touchWorkerActivity('codebuddy', ts)
             })
           : await executeDoubaoCli({
               projectDir: workspace.path,
               prompt: reviewPrompt,
               effort: 'medium',
-              readOnly: true
+              readOnly: true,
+              timeoutMs: SERVICE_TIMEOUT.timeoutMs,
+              idleTimeoutMs: SERVICE_TIMEOUT.idleTimeoutMs,
+              onActivity: (ts) => touchWorkerActivity('doubao', ts)
             });
 
       const audit = inspectWorktreeChanges(workspace.path, { baseCommit: workspace.baseCommit });
@@ -802,7 +852,7 @@ async function handleApi(req, res, urlObj) {
       saveState();
       setWorkerIdle(reviewer);
       responseStatus = 502;
-      responsePayload = { error: err.message, task_id: task.id };
+      responsePayload = { error: err.message, task_id: task.id, ...buildTimeoutErrorFields(err) };
     } finally {
       // Never merged: the review worktree is always thrown away.
       disposeWorktree({
@@ -950,7 +1000,10 @@ async function handleApi(req, res, urlObj) {
       const attemptNo = task.attempts.length + 1;
       const execRes = await executeCodexRescueCli({
         projectDir: workspace.path,
-        prompt: rescuePrompt
+        prompt: rescuePrompt,
+        timeoutMs: SERVICE_TIMEOUT.timeoutMs,
+        idleTimeoutMs: SERVICE_TIMEOUT.idleTimeoutMs,
+        onActivity: (ts) => touchWorkerActivity('codex', ts)
       });
 
       const audit = inspectWorktreeChanges(workspace.path, { baseCommit: workspace.baseCommit });
@@ -1028,7 +1081,7 @@ async function handleApi(req, res, urlObj) {
       saveState();
       setWorkerIdle('codex');
       responseStatus = 502;
-      responsePayload = { error: err.message, task_id: task.id };
+      responsePayload = { error: err.message, task_id: task.id, ...buildTimeoutErrorFields(err) };
     } finally {
       disposeWorktree({ projectDir: workspace.repoDir, worktreePath: workspace.path, branch: workspace.branch });
     }

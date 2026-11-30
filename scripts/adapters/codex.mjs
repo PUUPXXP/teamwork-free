@@ -1,10 +1,24 @@
 /**
  * Codex CLI rescue adapter: `codex exec` argv + JSON event interpretation.
  */
-import { computeTps, estimateTokens, formatCommandForDisplay, resolveCliBin, runCliProcess } from '../core/process.mjs';
+import {
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_TIMEOUT_MS,
+  computeTps,
+  estimateTokens,
+  formatCommandForDisplay,
+  resolveCliBin,
+  runCliProcess
+} from '../core/process.mjs';
 
 export function createCodexAdapter({ model, onTerm = () => {}, onLiveTokens = () => {} }) {
-  return async function runCodex({ projectDir, prompt, timeoutMs = 300000 }) {
+  return async function runCodex({
+    projectDir,
+    prompt,
+    timeoutMs = DEFAULT_MAX_TIMEOUT_MS,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    onActivity = () => {}
+  }) {
     const bin = resolveCliBin(model.bin || 'codex');
     if (!bin) throw new Error('未找到 codex CLI，无法执行两振救援');
 
@@ -50,8 +64,11 @@ export function createCodexAdapter({ model, onTerm = () => {}, onLiveTokens = ()
         args,
         cwd: projectDir,
         timeoutMs,
-        timeoutMessage: `Codex CLI 救援超时 (${Math.round(timeoutMs / 1000)}s)`,
-        onLine: handleLine
+        idleTimeoutMs,
+        timeoutMessage: `Codex CLI 救援总时长超时 (${Math.round(timeoutMs / 1000)}s)`,
+        idleTimeoutMessage: `Codex CLI 救援空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无有效输出)`,
+        onLine: handleLine,
+        onActivity
       });
     } catch (err) {
       onTerm('err', `\n[进程异常] ${err.message}\n`);

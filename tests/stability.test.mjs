@@ -267,7 +267,43 @@ test('stability boundaries: prompt guard, body cutoff, process-tree reap, task a
       assert.equal(withResume.includes('secret prompt'), false, 'prompt 必须脱敏');
     });
 
-    await t.test('进程超时杀整个进程组：忽略 SIGTERM 的孙子进程也会被 SIGKILL 清理', async () => {
+    await t.test('timeout_ms / idle_timeout_ms 非法参数返回 400', async () => {
+      const dummyProject = path.join(sandbox.projectsRoot, 'timeout-check');
+      fs.mkdirSync(dummyProject, { recursive: true });
+
+      const badIdle = await postJson(
+        '/api/tasks/run',
+        {
+          worker: 'doubao',
+          title: 'bad idle',
+          read_only: true,
+          project_dir: dummyProject,
+          prompt: 'hello',
+          timeout_ms: 10000,
+          idle_timeout_ms: 20000
+        },
+        token
+      );
+      assert.equal(badIdle.status, 400, JSON.stringify(badIdle.body));
+      assert.match(badIdle.body.error || '', /idle_timeout_ms/i);
+
+      const overMax = await postJson(
+        '/api/tasks/run',
+        {
+          worker: 'doubao',
+          title: 'over max',
+          read_only: true,
+          project_dir: dummyProject,
+          prompt: 'hello',
+          timeout_ms: 3_600_000
+        },
+        token
+      );
+      assert.equal(overMax.status, 400, JSON.stringify(overMax.body));
+      assert.match(overMax.body.error || '', /timeout_ms/i);
+    });
+
+    await t.test('进程超时杀整个进程组：忽略 SIGTERM 的孙子进程也会在 reject 前被 SIGKILL 清理完成', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-proc-tree-'));
       let pids = [];
       try {
@@ -291,24 +327,21 @@ setInterval(() => {}, 1000);
             bin: process.execPath,
             args: [script, pidFile],
             cwd: dir,
-            timeoutMs: 1500,
+            timeoutMs: 1200,
             timeoutMessage: 'tree timeout'
           }),
-          /tree timeout/
+          (err) => {
+            assert.match(err.message, /tree timeout/);
+            assert.equal(err.code, 'max_timeout');
+            return true;
+          }
         );
 
-        for (let i = 0; i < 20 && pids.length === 0; i++) {
-          try {
-            pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
-          } catch {
-            await sleep(100);
-          }
-        }
+        pids = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number);
         assert.equal(pids.length, 2, '必须记录父进程与孙子进程 PID');
         assert.ok(Number.isInteger(pids[0]) && Number.isInteger(pids[1]));
-        assert.ok(processAlive(pids[0]), '超时瞬间父进程应仍在（忽略 SIGTERM）');
 
-        const gone = await waitForPidsGone(pids, 5000);
+        const gone = await waitForPidsGone(pids, 1000);
         assert.equal(gone, true, `父进程/孙子进程未被清理: ${pids.map((pid) => `${pid}=${processAlive(pid)}`).join(', ')}`);
       } finally {
         for (const pid of pids) {
@@ -318,6 +351,85 @@ setInterval(() => {}, 1000);
             // already reaped
           }
         }
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test('静默进程触发空闲超时 (idle_timeout)', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-idle-'));
+      try {
+        await assert.rejects(
+          runCliProcess({
+            bin: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1000)'],
+            cwd: dir,
+            timeoutMs: 5000,
+            idleTimeoutMs: 400,
+            idleTimeoutMessage: 'idle watchdog fired'
+          }),
+          (err) => {
+            assert.match(err.message, /idle watchdog fired/);
+            assert.equal(err.code, 'idle_timeout');
+            assert.ok(err.elapsedMs < 3500, `应在远早于总超时前触发空闲超时，实际 ${err.elapsedMs}ms`);
+            return true;
+          }
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test('持续有效输出能越过空闲阈值，但仍受总上限 (max_timeout) 约束', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-max-cap-'));
+      try {
+        await assert.rejects(
+          runCliProcess({
+            bin: process.execPath,
+            args: [
+              '-e',
+              'let i = 0; setInterval(() => console.log(JSON.stringify({ type: "stream_event", event: { delta: { type: "text_delta", text: "tick-" + (++i) } } })), 150);'
+            ],
+            cwd: dir,
+            timeoutMs: 1200,
+            idleTimeoutMs: 450,
+            timeoutMessage: 'max cap reached',
+            idleTimeoutMessage: 'unexpected idle timeout'
+          }),
+          (err) => {
+            assert.match(err.message, /max cap reached/);
+            assert.equal(err.code, 'max_timeout');
+            assert.ok(err.elapsedMs >= 1000, `应越过 450ms 空闲阈值并在总上限触发，实际 ${err.elapsedMs}ms`);
+            return true;
+          }
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await t.test('纯空白、ANSI 控制字符与已知心跳事件无法续命，仍触发空闲超时', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-heartbeat-'));
+      try {
+        await assert.rejects(
+          runCliProcess({
+            bin: process.execPath,
+            args: [
+              '-e',
+              'const lines = ["   ", "\\x1b[32m   \\x1b[0m", JSON.stringify({ type: "ping" }), JSON.stringify({ type: "heartbeat" })]; let i = 0; setInterval(() => console.log(lines[i++ % lines.length]), 120);'
+            ],
+            cwd: dir,
+            timeoutMs: 4000,
+            idleTimeoutMs: 450,
+            idleTimeoutMessage: 'heartbeat cannot reset idle'
+          }),
+          (err) => {
+            assert.match(err.message, /heartbeat cannot reset idle/);
+            assert.equal(err.code, 'idle_timeout');
+            assert.ok(err.elapsedMs < 3000, `心跳/空白不应续命到总超时，实际 ${err.elapsedMs}ms`);
+            return true;
+          }
+        );
+      } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     });

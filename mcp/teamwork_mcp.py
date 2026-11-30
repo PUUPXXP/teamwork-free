@@ -72,8 +72,10 @@ async def dispatch(task_id, body):
 async def teamwork_run(project_dir: str, title: str, prompt: str,
                        worker: Literal["doubao", "codebuddy"] = "doubao",
                        read_only: bool = False, allow_files: list[str] | None = None,
-                       unscoped: bool = False) -> dict:
-    """Dispatch a task in the specified project worktree. Poll teamwork_result with the returned ID. Writable by default; pass allow_files for scoped edits or omit allow_files / set unscoped=True for unrestricted CLI/file operations."""
+                       unscoped: bool = False,
+                       timeout_ms: int | None = None,
+                       idle_timeout_ms: int | None = None) -> dict:
+    """Dispatch a task in the specified project worktree. Poll teamwork_result with the returned ID. Writable by default; pass allow_files for scoped edits or omit allow_files / set unscoped=True for unrestricted CLI/file operations. Optional timeout_ms (max wall-clock, default 1800000) and idle_timeout_ms (inactivity watchdog, default 300000)."""
     if not project_dir.strip() or not prompt.strip():
         raise ValueError("project_dir and prompt are required")
     effective_unscoped = unscoped or (not read_only and not allow_files)
@@ -81,6 +83,10 @@ async def teamwork_run(project_dir: str, title: str, prompt: str,
     body = dict(task_id=task_id, project_dir=project_dir, worker=worker,
                 title=title, prompt=prompt, read_only=read_only,
                 allow_files=allow_files or [], unscoped=effective_unscoped)
+    if timeout_ms is not None:
+        body["timeout_ms"] = timeout_ms
+    if idle_timeout_ms is not None:
+        body["idle_timeout_ms"] = idle_timeout_ms
     job = asyncio.create_task(dispatch(task_id, body))
     pending.add(job)
     job.add_done_callback(pending.discard)

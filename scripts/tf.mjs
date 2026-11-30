@@ -190,6 +190,8 @@ async function main() {
       effort: opts.effort || undefined,
       read_only: Boolean(opts['read-only']),
       resume: Boolean(opts.resume),
+      timeout_ms: opts['timeout-ms'] !== undefined ? Number(opts['timeout-ms']) : undefined,
+      idle_timeout_ms: opts['idle-timeout-ms'] !== undefined ? Number(opts['idle-timeout-ms']) : undefined,
       prompt: opts.prompt
     });
     console.log(JSON.stringify(data, null, 2));

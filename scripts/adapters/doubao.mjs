@@ -5,6 +5,8 @@
  * (mutually exclusive with `--permission-mode` on doubao 2.38.4).
  */
 import {
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_MAX_TIMEOUT_MS,
   computeTps,
   estimateTokens,
   formatCommandForDisplay,
@@ -23,7 +25,9 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
     sessionId,
     resume = false,
     readOnly = false,
-    timeoutMs = 240000
+    timeoutMs = DEFAULT_MAX_TIMEOUT_MS,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    onActivity = () => {}
   }) {
     const bin = resolveCliBin(model.bin || 'doubao');
     if (!bin) throw new Error('未找到 doubao CLI，请检查安装状态');
@@ -126,8 +130,11 @@ export function createDoubaoAdapter({ model, onTerm = () => {}, onLiveTokens = (
         args,
         cwd: projectDir,
         timeoutMs,
-        timeoutMessage: `豆包 CLI 执行超时 (${Math.round(timeoutMs / 1000)}s)`,
-        onLine: handleLine
+        idleTimeoutMs,
+        timeoutMessage: `豆包 CLI 总时长超时 (${Math.round(timeoutMs / 1000)}s)`,
+        idleTimeoutMessage: `豆包 CLI 空闲超时 (${Math.round(idleTimeoutMs / 1000)}s 无有效输出)`,
+        onLine: handleLine,
+        onActivity
       });
     } catch (err) {
       onTerm('err', `\n[进程异常] ${err.message}\n`);
